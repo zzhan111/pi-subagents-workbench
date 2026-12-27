@@ -4,6 +4,8 @@
 
 # pi-subagents
 
+> **This is pi-subagents-workbench, a fork of [pi-subagents](https://github.com/nicobailon/pi-subagents) v0.91.0 by Nico Bailon (MIT).** It adds an opt-in native Herdr workbench: `/workbench` puts each new child in its own Herdr pane as a real interactive Pi session, routes DeepSeek, Codex, Cursor and Claude models to their own CLIs with a supervisor channel back to the parent, and closes the panes when the root task is finished. What the fork adds, what upstream already covered, what was dropped and how to install it from source are in [WORKBENCH.md](WORKBENCH.md) · [中文说明](README.zh-CN.md). Everything below is upstream's README; its `npm:pi-subagents` install line installs upstream, not this fork.
+
 `pi-subagents` lets Pi delegate work to focused child agents. Use it for code review, scouting, implementation, parallel audits, saved workflows, background jobs, and anything else that benefits from a second or third set of model eyes.
 
 ## What's new in 0.91

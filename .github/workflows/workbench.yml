@@ -1,0 +1,27 @@
+name: Workbench
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  workbench:
+    # The native host reads /proc and drives Herdr panes, so it is Linux-only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install devDependencies
+        run: npm ci --ignore-scripts
+      - name: Install the native host's pinned Pi SDK
+        run: npm ci --ignore-scripts --prefix native-host
+      - name: Workbench tests (no model calls, fake CLIs and a stub Herdr)
+        run: npm run test:workbench

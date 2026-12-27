@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.91.0-workbench] - pi-subagents-workbench fork
+
+- Fork of upstream v0.91.0 with the Herdr native workbench ported from the 0.68 patch. See [WORKBENCH.md](WORKBENCH.md) for what it adds, what upstream already covered and what was dropped.
+- The native host is pinned to Pi SDK 1.12.0 (was 1.5.0).
+
 ## [0.91.0] - 2026-12-20
 
 ### Highlights

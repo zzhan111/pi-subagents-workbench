@@ -1,0 +1,72 @@
+# pi-subagents-workbench
+
+This repository is a fork of [pi-subagents](https://github.com/nicobailon/pi-subagents) by Nico Bailon, released under the MIT license. The fork is based on upstream **v0.91.0** (tag `v0.91.0`, commit `9b520c36`). Everything upstream ships is still here; the workbench is opt-in and stays off until a session runs `/workbench`.
+
+The workbench changes were first written by zzhan111 as a patch against pi-subagents 0.68. This fork ports that patch to 0.91. Where upstream had since built the same thing, the fork uses upstream's version.
+
+## What the workbench adds
+
+- **`/workbench`**: opts the current Pi session into a native Herdr workbench without reloading. New children start in their own Herdr panes; children already running finish where they are.
+- **`workbench_finish` tool and `/workbench-finish` command**: when the root task is done, the parent waits for owned children, scheduled launches and supervisor questions to finish, cleans up the panes it opened, and then asks the user whether to keep or disable workbench mode.
+- **Native host** (`native-host/`): each child runs as a real interactive Pi session in its own Herdr pane (right split, then a grid). Ownership is recorded per pane, terminal and process, and cleanup only ever closes the exact pane it opened. The host is pinned to Pi SDK 1.12.0.
+- **External CLI routing inside the workbench**: `deepseek/*` models run through the DeepSeek Harness (`dsh`) CLI, `openai-codex/*` through Codex exec, and `cursor/*` through Cursor Agent. Each of them gets a run-bound MCP supervisor, so `contact_supervisor` reaches the parent.
+- **DeepSeek adapters**: `deepseek-dsh` and `deepseek-dsh-writer`, with code-owned safety profiles next to upstream's Codex, Cursor and Claude Code profiles.
+- **Claude Code routing**: official Anthropic models run through the Claude Code CLI, which owns that login, with Pi's tool plan translated to Claude Code tools. This applies outside the workbench too (see "Behaviour changes" below).
+- **Local child backend contract**: `PI_SUBAGENT_LOCAL_BACKEND_MODULE` selects a trusted backend module for local children; the contract is exported as `pi-subagents/local-child-backend`. See [docs/local-child-backend.md](docs/local-child-backend.md).
+- **Model diversity in workflows**: `runs.all(items, { modelDiversity })` spreads parallel workflow children across different models.
+- **Cursor model check**: before passing `--model` to Cursor Agent, the fork checks that `cursor-agent models` lists it, because Pi and Cursor name models differently.
+
+## Where upstream already did the job
+
+These parts of the original patch were replaced by upstream 0.91 code:
+
+- The Herdr pane allocation lock (upstream moved it to `placement-host.ts`; the fork keeps the original patch's 120 s timeout).
+- Claude Code model and effort flags (upstream's `overrideArgs`).
+- Finishing child slash commands before shutdown (upstream's `finishCommands`).
+- Code-owned safety profiles for external CLIs (upstream's `EXTERNAL_CLI_ADAPTER_SAFETY`; the fork adds DeepSeek entries and the routed Claude and Cursor supervisor variants).
+- Panes on the local machine (`machine: "local"` exists upstream; the workbench native host is a separate path that runs interactive Pi sessions in panes).
+- The workbench system prompt note is now a structured system prompt section, like upstream's active-runs section.
+
+## What was dropped
+
+- The LLM completion-intent arbiter and the completion services a runner child retained for it. Upstream 0.91 removed the arbiter.
+- Passing the host's built-in tool list (`hostAvailableBuiltins`) into tool plans. Upstream 0.91 removed that field.
+
+## Behaviour changes compared with upstream
+
+- Anthropic children run through the Claude Code CLI instead of Pi, also outside the workbench. A Fast request stays on Pi, so upstream's refusal for non-Responses models still applies.
+- Codex and Cursor parsers ignore lifecycle events that arrive after the terminal event. A trailing error still fails the run.
+- Cursor Agent is launched with `--trust`. Note that the receipt's safety profile still says `workspaceTrust: "existing-required"`.
+- Local CLI preflight probes may take up to 15 s (upstream allows 5 s), because real CLIs start slowly.
+- A Herdr process row that has no `argv0` is identified by `argv[0]` (Herdr 0.9.1 sends only `argv`). When `argv0` is present it decides, as upstream does. The original patch also rejected rows whose `argv[0]` differed from `argv0`; that broke upstream's wrapper case, so the fork follows upstream there.
+- With `enableSlashCommands: false`, `/workbench` and `/workbench-finish` are not registered either. The `workbench_finish` tool still is.
+
+## Install
+
+Clone the repository, install its dependencies and the native host's pinned SDK, then install it into Pi as a local package. Remove upstream `pi-subagents` first, since both register the same tools.
+
+```bash
+git clone https://github.com/zzhan111/pi-subagents-workbench
+cd pi-subagents-workbench
+npm ci --ignore-scripts
+npm ci --ignore-scripts --prefix native-host
+pi install "$PWD"
+```
+
+The workbench needs Pi 1.12.0 and a Herdr terminal. The npm package layout (`npm run build:pkg`) does not include `native-host/` yet, so the workbench only works from a source install for now.
+
+The package keeps the name `pi-subagents` in `package.json`, so extensions that import `pi-subagents/...` entry points keep working when this fork replaces upstream. Publishing it to npm would need a different name.
+
+## Tests
+
+What runs in CI and locally without a model, a login or a terminal:
+
+- `npm run typecheck` and `npm run lint`
+- upstream's unit tests (`npm run test:unit`)
+- the workbench tests: `npm run test:workbench`
+
+Not covered by automated tests here: a real Pi session inside Herdr, the real Claude Code, Codex, Cursor and DeepSeek CLIs, and their logins. The `*-live.mjs` scripts and `test/actual-interactive-host.mjs` exercise those by hand; some of them make paid model calls.
+
+## License
+
+MIT. The original copyright notice for pi-subagents (Nico Bailon) is kept in [LICENSE](LICENSE), with a line added for the workbench changes.

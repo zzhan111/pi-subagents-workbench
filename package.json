@@ -2,8 +2,11 @@
   "name": "pi-subagents",
   "version": "0.91.0",
   "private": true,
-  "description": "Pi extension for single-agent delegation and scripted multi-agent workflows",
+  "description": "Fork of pi-subagents 0.91 with an opt-in Herdr native workbench: children in their own panes, Claude Code / Codex / Cursor / DeepSeek CLI routing, and model-diverse workflows",
   "author": "Nico Bailon",
+  "contributors": [
+    "zzhan111 (workbench fork)"
+  ],
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -27,11 +30,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nicobailon/pi-subagents.git"
+    "url": "git+https://github.com/zzhan111/pi-subagents-workbench.git"
   },
-  "homepage": "https://github.com/nicobailon/pi-subagents#readme",
+  "homepage": "https://github.com/zzhan111/pi-subagents-workbench#readme",
   "bugs": {
-    "url": "https://github.com/nicobailon/pi-subagents/issues"
+    "url": "https://github.com/zzhan111/pi-subagents-workbench/issues"
   },
   "keywords": [
     "pi-package",
@@ -71,6 +74,7 @@
     "test:local-backend": "node --experimental-strip-types --test test/local-child-backend.test.ts",
     "test:local-backend:load": "node test/isolated-local-backend-load.mjs",
     "test:local-bridge": "node --experimental-strip-types --test test/local-child-bridge.test.ts",
+    "test:workbench": "node --experimental-strip-types --test test/herdr-codex-settle.test.ts test/herdr-external-process-identity.test.ts test/local-child-backend.test.ts test/local-child-bridge.test.ts test/native-workbench.test.ts test/pane-allocation.test.ts test/pane-grid.test.ts test/workbench-activation.test.ts test/workbench-scheduler.test.ts test/workflow-model-diversity.test.ts test/codex-supervisor-mcp.test.mjs test/native-claude-host.test.mjs test/native-codex-contract.test.mjs test/native-cursor-contract.test.mjs test/native-deepseek-dsh-contract.test.mjs test/native-deepseek-routing.test.mjs test/native-deepseek.test.mjs test/native-matrix-evidence.test.mjs test/native-model-routes.test.mjs test/native-openai.test.mjs test/pane-transcript.test.mjs test/runner-sdk130.test.mjs test/canonical-native-launch.mjs",
     "test:workbench-activation": "node --experimental-strip-types --test test/workbench-activation.test.ts test/workbench-scheduler.test.ts",
     "test:workbench-reload": "node test/workbench-reload-harness.mjs",
     "test:workbench-hot-start": "node test/workbench-hot-start-harness.mjs",
