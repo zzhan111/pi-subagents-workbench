@@ -6,6 +6,8 @@
 
 - Fork of upstream v0.91.0 with the Herdr native workbench ported from the 0.68 patch. See [WORKBENCH.md](WORKBENCH.md) for what it adds, what upstream already covered and what was dropped.
 - The native host is pinned to Pi SDK 1.12.0 (was 1.5.0).
+- Claude Code and Codex children in the workbench open their own full interface in their pane. Where that is not possible they keep the transcript view; `PI_NATIVE_CLI_INTERFACE=transcript` always uses it.
+- A workbench pane no longer shows the long launch command at its top.
 
 ## [0.91.0] - 2026-12-20
 

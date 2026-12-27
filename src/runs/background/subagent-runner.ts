@@ -880,9 +880,15 @@ export async function runSingleStepInner(
 	// Derive from the pre-acceptance task so internal acceptance/recovery
 	// instructions never leak into the display name.
 	const childSessionName = step.sessionName ?? deriveChildSessionName({ agent: step.agent, task, label: step.label });
+	// A full-interface pane shows its first message, so the report contract travels with the instructions there.
+	const paneTask = task;
+	let paneInstructions = step.systemPrompt ?? "";
 	if (step.effectiveAcceptance && (step.runner?.type === "external-cli" || step.runner?.type === "external-job")) {
 		const acceptancePrompt = formatAcceptancePrompt(step.effectiveAcceptance, { reportOptional: isAgentContract(step.agentContract), structuredOutput: Boolean(step.structuredOutput?.acceptanceReportPath) });
-		if (acceptancePrompt) task = `${task}\n${acceptancePrompt}`;
+		if (acceptancePrompt) {
+			task = `${task}\n${acceptancePrompt}`;
+			paneInstructions = `${paneInstructions}\n\n${acceptancePrompt}`;
+		}
 	}
 	const sessionEnabled = Boolean(step.sessionFile) || ctx.sessionEnabled;
 	const sessionDir = step.sessionFile ? undefined : ctx.sessionDir;
@@ -1106,7 +1112,7 @@ export async function runSingleStepInner(
 		});
 		const preparedExternal = prepareHerdrMachineExternalCliRun(externalInput, step.machine ? { machine: step.machine, ...(step.machineEnv ? { env: step.machineEnv } : {}) } : undefined, { localCwd: ctx.cwd });
 		const ran = boundNative
-			? await (await import("../../../native-host/cli-runner.ts")).runNativeCli(preparedExternal.input, step.runner.adapter as NativeCliAdapter, { runId: ctx.id, agent: step.agent, childIndex: ctx.flatIndex, supervisorOwnerPath: boundNative.ownerPath, ...(resolvedModelId ? { model: resolvedModelId } : {}) })
+			? await (await import("../../../native-host/cli-runner.ts")).runNativeCli(preparedExternal.input, step.runner.adapter as NativeCliAdapter, { runId: ctx.id, agent: step.agent, childIndex: ctx.flatIndex, supervisorOwnerPath: boundNative.ownerPath, ...(resolvedModelId ? { model: resolvedModelId } : {}), interactivePrompt: { system: paneInstructions, task: paneTask } })
 			: await runExternalCli(preparedExternal.input);
 		const externalProcess = preparedExternal.decorateProcess(ran.externalProcess);
 		const external = step.machine ? decorateHerdrMachineResult(ran, step.machine, step.runner.adapter) : ran;

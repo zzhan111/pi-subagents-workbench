@@ -294,6 +294,7 @@ export function externalCliReceiptMetadata(input: {
 		supervisor: runner.capabilities.supervisor === "native-mcp" && runner.supervisorBinding
 			? { mode: "native-mcp", ...runner.supervisorBinding }
 			: { mode: "unsupported", reason: runner.unsupportedReasons.supervisor },
+		...(input.externalProcess?.paneInterface ? { paneInterface: input.externalProcess.paneInterface } : {}),
 		nonResumableReason: runner.nonResumableReason,
 	};
 }

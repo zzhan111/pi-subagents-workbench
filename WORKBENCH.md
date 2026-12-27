@@ -9,12 +9,41 @@ The workbench changes were first written by zzhan111 as a patch against pi-subag
 - **`/workbench`**: opts the current Pi session into a native Herdr workbench without reloading. New children start in their own Herdr panes; children already running finish where they are.
 - **`workbench_finish` tool and `/workbench-finish` command**: when the root task is done, the parent waits for owned children, scheduled launches and supervisor questions to finish, cleans up the panes it opened, and then asks the user whether to keep or disable workbench mode.
 - **Native host** (`native-host/`): each child runs as a real interactive Pi session in its own Herdr pane (right split, then a grid). Ownership is recorded per pane, terminal and process, and cleanup only ever closes the exact pane it opened. The host is pinned to Pi SDK 1.12.0.
-- **External CLI routing inside the workbench**: `deepseek/*` models run through the DeepSeek Harness (`dsh`) CLI, `openai-codex/*` through Codex exec, and `cursor/*` through Cursor Agent. Each of them gets a run-bound MCP supervisor, so `contact_supervisor` reaches the parent.
+- **External CLI routing inside the workbench**: `deepseek/*` models run through the DeepSeek Harness (`dsh`) CLI, `openai-codex/*` through Codex, and `cursor/*` through Cursor Agent. Each of them gets a run-bound MCP supervisor, so `contact_supervisor` reaches the parent.
+- **Each agent's own interface in its pane**: a Claude Code or Codex child opens that program's normal full interface, not a printout. The parent still gets the final answer, supervisor questions, stop, timeout and pane cleanup. See "Claude Code and Codex panes" below.
 - **DeepSeek adapters**: `deepseek-dsh` and `deepseek-dsh-writer`, with code-owned safety profiles next to upstream's Codex, Cursor and Claude Code profiles.
 - **Claude Code routing**: official Anthropic models run through the Claude Code CLI, which owns that login, with Pi's tool plan translated to Claude Code tools. This applies outside the workbench too (see "Behaviour changes" below).
 - **Local child backend contract**: `PI_SUBAGENT_LOCAL_BACKEND_MODULE` selects a trusted backend module for local children; the contract is exported as `pi-subagents/local-child-backend`. See [docs/local-child-backend.md](docs/local-child-backend.md).
 - **Model diversity in workflows**: `runs.all(items, { modelDiversity })` spreads parallel workflow children across different models.
 - **Cursor model check**: before passing `--model` to Cursor Agent, the fork checks that `cursor-agent models` lists it, because Pi and Cursor name models differently.
+
+## Claude Code and Codex panes
+
+In the workbench these two children run in their own full interface, on the pane's terminal. You can watch, scroll, interrupt, or type a message to them. DeepSeek and Cursor children still show the transcript that the workbench prints from their event stream; their full interfaces have not been tried.
+
+**When a child is done.** The host never reads the screen. Claude Code reports through hooks that the host passes for that one run; Codex through its session file. When a turn ends, the answer stays on screen for 2.5 seconds, then the host closes the program and the pane. A message you send in that time, or before the turn ends, continues the run, and the parent gets the later answer. A turn you interrupt waits five minutes for your next message and then fails. Closing the program yourself fails the run.
+
+**What stays as it was with print and exec mode.**
+
+- Tools, permission mode, sandbox, MCP servers, setting sources, model and effort come from the same launch. An option with no counterpart in the full interface refuses it.
+- Nothing asks for permission. Claude Code keeps its launch mode and a hook denies any permission prompt, also after you change the mode in the pane. Codex runs with approvals off, inside the same sandbox.
+- Your Codex configuration and rules are not read, and no session is saved, by either program. Codex gets a private home for the run under `~/.codex/tmp`, with links to your login, `AGENTS.md` and skills; it is removed afterwards.
+- A run whose supervisor server did not connect fails.
+
+**When you get the transcript instead.** If the full interface would first stop at a question of its own, or could not keep a limit, the child runs in print or exec mode as before and the pane says why in one line. That happens when:
+
+- Claude Code has not finished its first-run setup, has not been told to trust the folder or to use `ANTHROPIC_API_KEY`, has hooks turned off or limited by managed settings, or has a `Stop` hook in your settings.
+- Codex has no file login (`auth.json`), `CODEX_API_KEY` is set, or the project has its own `.codex` directory.
+- The task is over 100 KB, or the program starts but does not take the task within 60 seconds. No turn has begun by then, so nothing runs twice. A program that reports nothing at all in that time fails the run instead, because it may have begun.
+
+Set `PI_NATIVE_CLI_INTERFACE=transcript` before starting Pi to always get the transcript.
+
+**What is different.**
+
+- The task is a command-line argument of the program, so other users of the same machine can see it in the process list while the child runs. Print and exec mode read it from standard input. The instructions stay in private files.
+- Codex's full interface has a few extra tools for its own thread list. The ones that start threads or create worktrees are off; the rest only see this run's private home.
+- The log of an interactive run lists the steps in plain text, not the program's JSON events. Receipts say `paneInterface: "full"`.
+- A `Stop` hook that comes from a Claude Code plugin cannot be seen beforehand. With plugins enabled the answer waits 8 seconds, so such a hook can continue the turn.
 
 ## Where upstream already did the job
 

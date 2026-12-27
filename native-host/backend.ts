@@ -15,7 +15,7 @@ import type { NativeLaunchData } from "./production-session.ts";
 import { nativeInstanceState } from "../src/runs/shared/native-workbench.ts";
 
 const entry = fileURLToPath(new URL("./entry.mjs", import.meta.url));
-import { quote, herdr, alive, pause, owned, awaitIdleShell, closeOwned, allocateOwned, logNativePane as log, type Pane } from "./pane-owner.ts";
+import { paneCommand, herdr, alive, pause, owned, awaitIdleShell, closeOwned, allocateOwned, logNativePane as log, type Pane } from "./pane-owner.ts";
 interface Owned { invocation: LocalChildBackendInput["invocation"]; contract: { tools?: string[]; requiredTools?: string[]; hookRevision: string; promptDigest: string; supervisorChannelDir?: string; orchestratorSessionId?: string }; pane: Pane; shellPid: number; descriptorPath: string; pid?: number; sessionId?: string; terminal?: string; state: "allocated" | "ready" | "settled" | "closed" }
 export default function nativeBackend(): LocalChildBackend {
 	const prepared = new WeakMap<LocalChildBackendInput, NativeLaunchData>();
@@ -102,10 +102,10 @@ export default function nativeBackend(): LocalChildBackend {
 				log(record);
 				owned(record);
 				await awaitIdleShell(record);
-				const command = [process.env.PI_NATIVE_NODE_BIN ?? execFileSync("which", ["node"], { encoding: "utf8" }).trim(), "--experimental-strip-types", entry, owner.descriptorPath].map(quote).join(" ");
+				const command = [process.env.PI_NATIVE_NODE_BIN ?? execFileSync("which", ["node"], { encoding: "utf8" }).trim(), "--experimental-strip-types", entry, owner.descriptorPath];
 				owner.assertCanLaunch();
 				dispatchAttempted = true;
-				herdr("pane", "run", pane.pane_id, command);
+				herdr("pane", "run", pane.pane_id, paneCommand(command));
 				session = await owner.session;
 				const child = session;
 				const settle = child.settle!.bind(child);

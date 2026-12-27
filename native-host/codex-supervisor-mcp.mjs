@@ -37,7 +37,13 @@ async function dispatch(message) {
 	}
 	if (!initialized) { send(id, null, { code: -32000, message: "Initialize first." }); return; }
 	if (method === "ping") { send(id, {}); return; }
-	if (method === "tools/list") { send(id, { tools: [{ name: tool.name, description: tool.description, inputSchema: tool.parameters, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false } }] }); return; }
+	if (method === "tools/list") {
+		// An interactive run has no init event to show that its program reached this server.
+		try { writePrivateAtomicJson(path.join(path.dirname(metadataPath), "supervisor-ready.json"), { pid: process.pid }); }
+		catch { console.error("Supervisor readiness could not be saved."); }
+		send(id, { tools: [{ name: tool.name, description: tool.description, inputSchema: tool.parameters, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false } }] });
+		return;
+	}
 	if (method !== "tools/call") { send(id, null, { code: -32601, message: "Method not found." }); return; }
 	if (params?.name !== tool.name || !Check(tool.parameters, params?.arguments)) { send(id, null, { code: -32602, message: "Invalid supervisor tool arguments." }); return; }
 	if (calls.size >= 16) { send(id, null, { code: -32000, message: "Too many pending requests." }); return; }

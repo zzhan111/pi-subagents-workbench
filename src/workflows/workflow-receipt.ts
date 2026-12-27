@@ -182,7 +182,7 @@ function parseExternalCliReceiptMetadata(value: unknown, key: string, source: st
 	const label = `Invalid workflow receipt '${source}': entry '${key}' externalAdapter`;
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object.`);
 	const metadata = value as Record<string, unknown>;
-	const unknownMetadata = Object.keys(metadata).filter((field) => !["adapter", "capabilities", "machine", "safety", "safetySource", "outputArtifacts", "handoff", "supervisor", "nonResumableReason"].includes(field));
+	const unknownMetadata = Object.keys(metadata).filter((field) => !["adapter", "capabilities", "machine", "safety", "safetySource", "outputArtifacts", "handoff", "supervisor", "paneInterface", "nonResumableReason"].includes(field));
 	if (unknownMetadata.length > 0) throw new Error(`${label} has unsupported fields: ${unknownMetadata.join(", ")}.`);
 	const adapter = metadata.adapter;
 	if (!adapter || typeof adapter !== "object" || Array.isArray(adapter)) throw new Error(`${label}.adapter must be an object.`);
@@ -248,6 +248,7 @@ function parseExternalCliReceiptMetadata(value: unknown, key: string, source: st
 	} else {
 		throw new Error(`${label}.supervisor is invalid.`);
 	}
+	if (metadata.paneInterface !== undefined && metadata.paneInterface !== "full") throw new Error(`${label}.paneInterface is invalid.`);
 	if (typeof metadata.nonResumableReason !== "string" || !metadata.nonResumableReason.trim()) throw new Error(`${label}.nonResumableReason is missing.`);
 	const outputArtifacts = metadata.outputArtifacts;
 	if (outputArtifacts !== undefined) {

@@ -340,7 +340,7 @@ export function truncateUtf8ToBytes(text: string, maxBytes: number): string {
 	return raw.subarray(0, end).toString("utf8");
 }
 
-export function createPaneTranscript(family: Family): { begin(message: string): void; push(chunk: string): void; pushStderr(chunk: string): void; flush(): void } {
+export function createPaneTranscript(family: Family): { begin(message: string): void; note(message: string): void; push(chunk: string): void; pushStderr(chunk: string): void; flush(): void } {
 	let buffer = "";
 	let stderrBuffer = "";
 	let skippingToNewline = false;
@@ -443,6 +443,9 @@ export function createPaneTranscript(family: Family): { begin(message: string): 
 		begin(message: string) {
 			if (announced) return;
 			announced = true;
+			emit({ kind: "note", text: message });
+		},
+		note(message: string) {
 			emit({ kind: "note", text: message });
 		},
 		pushStderr(chunk: string) {

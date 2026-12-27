@@ -7,6 +7,8 @@ import { herdr, planGrid, reconcile, recoveryScratch, type Snapshot } from "./pa
 export { herdr } from "./pane-grid.ts";
 
 export const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+/** A shell line whose own echo is wiped before the program draws; the pane then shows only the agent. */
+export const paneCommand = (argv: readonly string[]) => `clear; ${argv.map(quote).join(" ")}`;
 export function alive(pid: number) {
 	try { process.kill(pid, 0); return true; }
 	catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return false; throw error; }

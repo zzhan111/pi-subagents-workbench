@@ -1867,6 +1867,8 @@ export interface ExternalCliReceiptMetadata {
 	outputArtifacts?: { stdoutPath?: string; stderrPath?: string; finalOutputPath?: string };
 	handoff: { mode: "fresh" };
 	supervisor: { mode: "unsupported"; reason: string } | { mode: "native-mcp"; channelDir: string; runId: string; orchestratorSessionId: string };
+	/** The program ran in its own full interface, not as a print/exec stream. */
+	paneInterface?: "full";
 	nonResumableReason: string;
 }
 
@@ -1963,6 +1965,8 @@ export interface ExternalProcessStatus {
 	stdoutTruncated?: boolean;
 	stderrTruncated?: boolean;
 	machine?: ExternalCliMachineStatus;
+	/** "full" when a workbench pane ran the program's own interface instead of its print/exec stream. */
+	paneInterface?: "full";
 }
 
 export interface AsyncStatus {

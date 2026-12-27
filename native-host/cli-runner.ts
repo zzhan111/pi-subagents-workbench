@@ -10,11 +10,13 @@ import { resolveCursorAgentLaunch } from "../src/runs/shared/cursor-agent-adapte
 import { assertCursorSupervisorResult, CURSOR_SUPERVISOR_PLUGIN } from "./cursor-policy.ts";
 import { createDeepSeekDshJsonlParser, createDeepSeekDshPreflight } from "./deepseek-dsh-adapter.ts";
 import { createPaneTranscript } from "./pane-transcript.ts";
+import { CLEAR_TERMINAL, InteractiveUnavailable, runInteractiveCli, type InteractivePrompt } from "./cli-interactive.ts";
 import { NATIVE_MCP_PROFILES, isNativeCliAdapter, type NativeCliAdapter } from "../src/runs/shared/external-cli-contract.ts";
 import { writePrivateAtomicJson as writeAtomicJson } from "../src/shared/atomic-json.ts";
+import type { ExternalProcessStatus } from "../src/shared/types.ts";
 import { nativeInstanceState } from "../src/runs/shared/native-workbench.ts";
 import { resolveNodeExecutable } from "../src/shared/node-executable.ts";
-import { allocateOwned, rejectUnallocated, alive, awaitIdleShell, closeOwned, herdr, logNativePane, owned, pause, quote, type NativePaneRecord, type Pane } from "./pane-owner.ts";
+import { allocateOwned, paneCommand, rejectUnallocated, alive, awaitIdleShell, closeOwned, herdr, logNativePane, owned, pause, type NativePaneRecord, type Pane } from "./pane-owner.ts";
 
 type Input = Parameters<typeof runExternalCli>[0];
 interface Descriptor {
@@ -26,6 +28,8 @@ interface Descriptor {
 	adapter: NativeCliAdapter;
 	supervisorOwnerPath: string;
 	requestedModel: string;
+	/** Present when the pane should show the program's own full interface. */
+	interactivePrompt?: InteractivePrompt;
 	// preflight must never be serialized: JSON drops validate(), and a rebuilt local
 	// preflight must always win over any descriptor input merge.
 	input: Pick<Input, "command" | "args" | "cwd" | "prompt" | "asyncDir" | "stepIndex" | "environment">;
@@ -48,6 +52,9 @@ function processStillOwned(pid: number, start: string | undefined): boolean {
 		return true;
 	} catch { return false; }
 }
+/** Opt out of the full interface: `PI_NATIVE_CLI_INTERFACE=transcript`. */
+const fullInterfaceEnabled = () => process.env.PI_NATIVE_CLI_INTERFACE?.trim().toLowerCase() !== "transcript";
+const SUPERVISOR_READY_FILE = "supervisor-ready.json";
 const entry = fileURLToPath(new URL("./cli-runner-entry.mjs", import.meta.url));
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const startTime = (pid: number) => fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]!.split(" ")[19]!;
@@ -99,9 +106,12 @@ export async function serveNativeCli(descriptorPath: string) {
 	}
 	const start = privateJson(path.join(dir, "start.json"));
 	if (start.instanceId !== descriptor.instanceId || !parentAlive()) throw new Error("Native CLI startup owner changed.");
+	// The shell echoed the launch command; the pane is for the agent.
+	if (process.stdout.isTTY) process.stdout.write(CLEAR_TERMINAL);
 	const transcript = createPaneTranscript(profile.family);
+	const beginTranscript = () => transcript.begin(profile.family === "cursor" ? "waiting for cursor agent; session setup can take 30s" : `waiting for ${profile.family} agent`);
 	// Cursor's own session setup measured at 15-25s; the other harnesses start faster.
-	transcript.begin(profile.family === "cursor" ? "waiting for cursor agent; session setup can take 30s" : `waiting for ${profile.family} agent`);
+	if (!descriptor.interactivePrompt) beginTranscript();
 	const launch = profile.family === "deepseek"
 		? (() => {
 			const args = descriptor.input.args ?? [];
@@ -156,14 +166,31 @@ export async function serveNativeCli(descriptorPath: string) {
 	}, 100);
 	try {
 		// Locally rebuilt preflight (with validate) must win; never let descriptor input overwrite it.
-		const result = await runExternalCli({ ...launch, ...descriptor.input, preflight: launch.preflight, registerStop: value => { stop = value; }, registerTimeout: value => { timeout = value; }, onProcess: value => {
+		const shared = { ...launch, ...descriptor.input, preflight: launch.preflight, registerStop: (value: (() => void) | undefined) => { stop = value; }, registerTimeout: (value: (() => void) | undefined) => { timeout = value; }, onProcess: (value: ExternalProcessStatus) => {
 			writeAtomicJson(path.join(dir, "process.json"), value);
 			if (typeof value.pid === "number" && value.pid !== cliPid) {
 				cliPid = value.pid;
 				try { cliStart = startTime(value.pid); } catch { cliStart = undefined; }
 			}
 			captureProof();
-		}, onStdout: chunk => transcript.push(chunk.toString("utf8")), onStderr: chunk => transcript.pushStderr(chunk.toString("utf8")) });
+		} };
+		let result: ExternalCliRunResult | undefined;
+		if (descriptor.interactivePrompt && (profile.family === "claude" || profile.family === "codex")) {
+			try {
+				result = await runInteractiveCli(shared, {
+					family: profile.family,
+					prompt: descriptor.interactivePrompt,
+					privateDir: path.dirname(descriptor.supervisorOwnerPath),
+					...(profile.family === "codex" || "supervisor" in launch && launch.supervisor ? { supervisorReadyPath: path.join(path.dirname(descriptor.supervisorOwnerPath), SUPERVISOR_READY_FILE) } : {}),
+					onThread: threadId => writeAtomicJson(path.join(dir, "thread.json"), { threadId }),
+				});
+			} catch (error) {
+				if (!(error instanceof InteractiveUnavailable) || stopping) throw error;
+				beginTranscript();
+				transcript.note(`Transcript view: ${error.message}.`);
+			}
+		}
+		result ??= await runExternalCli({ ...shared, onStdout: chunk => transcript.push(chunk.toString("utf8")), onStderr: chunk => transcript.pushStderr(chunk.toString("utf8")) });
 		writeAtomicJson(path.join(dir, "result.json"), result);
 		transcript.flush();
 	} finally {
@@ -174,7 +201,8 @@ export async function serveNativeCli(descriptorPath: string) {
 	}
 }
 
-export async function runNativeCli(input: Input, adapter: NativeCliAdapter, invocation: { runId: string; agent: string; childIndex: number; supervisorOwnerPath: string; model?: string }) {
+export async function runNativeCli(input: Input, adapter: NativeCliAdapter, invocation: { runId: string; agent: string; childIndex: number; supervisorOwnerPath: string; model?: string; interactivePrompt?: InteractivePrompt }) {
+	const { interactivePrompt, ...identity } = invocation;
 	const profile = NATIVE_MCP_PROFILES[adapter];
 	if (!profile || !process.env.HERDR_PANE_ID || !process.env.PI_NATIVE_WORKBENCH_DIR || profile.family === "codex" && input.environment?.values) throw new Error("Native CLI requires an explicit workbench owner and machine-owned CLI environment.");
 	const metadata = privateJson(invocation.supervisorOwnerPath);
@@ -186,10 +214,10 @@ export async function runNativeCli(input: Input, adapter: NativeCliAdapter, invo
 	const dir = fs.mkdtempSync(path.join(input.asyncDir, `${profile.family}-native-`));
 	const command = fs.realpathSync(path.isAbsolute(input.command) ? input.command : execFileSync("which", [input.command], { encoding: "utf8" }).trim());
 	const requestedModel = resolveRequestedModel(input.args, invocation.model);
-	const descriptor: Descriptor = { version: 1, instanceId, parentPid: process.pid, parentStart: startTime(process.pid), environmentDigest: environmentDigest(adapter), adapter, supervisorOwnerPath: invocation.supervisorOwnerPath, requestedModel, input: { command, args: input.args, cwd: input.cwd, prompt: input.prompt, asyncDir: input.asyncDir, stepIndex: input.stepIndex, environment: input.environment } };
+	const descriptor: Descriptor = { version: 1, instanceId, parentPid: process.pid, parentStart: startTime(process.pid), environmentDigest: environmentDigest(adapter), adapter, supervisorOwnerPath: invocation.supervisorOwnerPath, requestedModel, ...(interactivePrompt && fullInterfaceEnabled() && (profile.family === "claude" || profile.family === "codex") ? { interactivePrompt } : {}), input: { command, args: input.args, cwd: input.cwd, prompt: input.prompt, asyncDir: input.asyncDir, stepIndex: input.stepIndex, environment: input.environment } };
 	const descriptorPath = path.join(dir, "owner.json");
 	writeAtomicJson(descriptorPath, descriptor);
-	type Record = NativePaneRecord & { kind: "codex-cli" | "cursor-cli" | "deepseek-cli" | "claude-cli"; invocation: typeof invocation & { instanceId: string }; descriptorPath: string; cliPid?: number; cliStart?: string; threadId?: string; requestedModel: string; observedModel?: string };
+	type Record = NativePaneRecord & { kind: "codex-cli" | "cursor-cli" | "deepseek-cli" | "claude-cli"; invocation: typeof identity & { instanceId: string }; descriptorPath: string; cliPid?: number; cliStart?: string; threadId?: string; requestedModel: string; observedModel?: string };
 	let record: Record | undefined;
 	let started = false;
 	nativeInstanceState(instanceId, "preparing");
@@ -197,7 +225,7 @@ export async function runNativeCli(input: Input, adapter: NativeCliAdapter, invo
 	input.registerStop?.(() => stop("stop")); input.registerTimeout?.(() => stop("timeout"));
 	try {
 		const label = `${profile.family}${requestedModel === "cli-default" ? "" : ` · ${requestedModel}`}`;
-		const allocation = await allocateOwned({ ...invocation, instanceId }, input.cwd, label);
+		const allocation = await allocateOwned({ ...identity, instanceId }, input.cwd, label);
 		const pane = allocation.pane;
 		const kind = profile.family === "cursor"
 			? "cursor-cli" as const
@@ -206,10 +234,10 @@ export async function runNativeCli(input: Input, adapter: NativeCliAdapter, invo
 				: profile.family === "claude"
 					? "claude-cli" as const
 					: "codex-cli" as const;
-		record = { ...allocation, kind, invocation: { ...invocation, instanceId }, descriptorPath, requestedModel, label };
+		record = { ...allocation, kind, invocation: { ...identity, instanceId }, descriptorPath, requestedModel, label };
 		logNativePane(record);
 		await awaitIdleShell(record);
-		herdr("pane", "run", pane.pane_id, [resolveNodeExecutable(), "--experimental-strip-types", entry, descriptorPath].map(quote).join(" "));
+		herdr("pane", "run", pane.pane_id, paneCommand([resolveNodeExecutable(), "--experimental-strip-types", entry, descriptorPath]));
 		started = true;
 		const readyDeadline = Date.now() + 20000;
 		while (!fs.existsSync(path.join(dir, "ready.json"))) {

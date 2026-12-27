@@ -9,12 +9,41 @@
 - **`/workbench`**：不用重载，把当前 Pi 会话切到 Herdr 原生工作台。之后新开的子代理各占一个 Herdr 窗格；已经在跑的照常跑完。
 - **`workbench_finish` 工具和 `/workbench-finish` 命令**：根任务完成时，父代理等自己的子代理、定时任务和监督提问都结束，关掉自己开的窗格，再问用户保留还是关闭工作台模式。
 - **原生宿主**（`native-host/`）：每个子代理是一个真正的交互式 Pi 会话，跑在自己的 Herdr 窗格里（先右分屏，再排成网格）。每个窗格、终端、进程都记录归属，清理时只关自己开的那个窗格。宿主固定用 Pi SDK 1.12.0。
-- **工作台里按模型走各自的命令行**：`deepseek/*` 走 DeepSeek Harness（`dsh`），`openai-codex/*` 走 Codex exec，`cursor/*` 走 Cursor Agent，每个都带一条回到父代理的 MCP 监督通道，`contact_supervisor` 能用。
+- **工作台里按模型走各自的命令行**：`deepseek/*` 走 DeepSeek Harness（`dsh`），`openai-codex/*` 走 Codex，`cursor/*` 走 Cursor Agent，每个都带一条回到父代理的 MCP 监督通道，`contact_supervisor` 能用。
+- **窗格里就是各个程序自己的界面**：Claude Code 和 Codex 子代理在窗格里打开自己平时的完整界面，不再是打印出来的记录。最后的回答、监督提问、停止、超时、收窗格照旧归父代理管，见下面「Claude Code 和 Codex 的窗格」。
 - **DeepSeek 适配器**：`deepseek-dsh` 和 `deepseek-dsh-writer`，安全配置和上游的 Codex、Cursor、Claude Code 放在一起。
 - **Claude Code 路由**：Anthropic 官方模型走 Claude Code 命令行（登录归它管），Pi 的工具计划会翻译成 Claude Code 的工具。工作台外也这样（见下面「和上游不同的行为」）。
 - **本地子代理后端接口**：`PI_SUBAGENT_LOCAL_BACKEND_MODULE` 指定一个可信的后端模块，接口从 `pi-subagents/local-child-backend` 导出，见 [docs/local-child-backend.md](docs/local-child-backend.md)。
 - **工作流模型多样性**：`runs.all(items, { modelDiversity })` 让并行的子代理分到不同模型上。
 - **Cursor 模型检查**：给 Cursor Agent 传 `--model` 前，先确认 `cursor-agent models` 里有这个模型，因为 Pi 和 Cursor 的模型名不一样。
+
+## Claude Code 和 Codex 的窗格
+
+在工作台里，这两种子代理直接在窗格的终端上跑自己的完整界面，可以看、可以翻、可以打断，也可以打字插话。DeepSeek 和 Cursor 还是原来的样子：工作台把它们的事件流打印成记录；它们的完整界面没有试过。
+
+**怎么知道做完了。** 宿主从不读屏幕。Claude Code 用只对这一次运行生效的钩子报告，Codex 看它自己的会话文件。一轮结束后，回答在屏幕上停 2.5 秒，然后宿主关掉程序、收起窗格。这段时间里或一轮结束前你插了话，就接着跑，父代理拿到的是后来的回答。你打断的那一轮会等你五分钟，没有下一句就算失败。你自己退出程序也算失败。
+
+**和原来的 print / exec 方式一样的地方。**
+
+- 工具、权限模式、沙箱、MCP 服务、读哪些设置、模型和思考强度，都来自同一份启动参数。完整界面里没有对应写法的参数，就不开完整界面。
+- 不会有人被问权限。Claude Code 保持启动时的模式，另有一个钩子拒绝所有权限询问，你在窗格里换了模式也一样。Codex 关掉审批，在同一个沙箱里跑。
+- 不读你的 Codex 配置和规则，两个程序都不留会话记录。Codex 用 `~/.codex/tmp` 下这次运行专用的目录，里面链接到你的登录、`AGENTS.md` 和 skills，跑完就删。
+- 监督服务没连上的运行算失败。
+
+**什么时候还是打印记录。** 如果完整界面一打开就会先问你问题，或者保不住某条限制，就照原来的 print / exec 方式跑，窗格里用一行说明原因：
+
+- Claude Code 没做完首次设置，没信任过这个目录，没同意过用 `ANTHROPIC_API_KEY`，关掉了钩子或被管理员设置限制了钩子，或者你的设置里有 `Stop` 钩子。
+- Codex 没有文件登录（`auth.json`），设了 `CODEX_API_KEY`，或者项目里有自己的 `.codex` 目录。
+- 任务超过 100 KB，或者程序启动了但 60 秒内没接下任务。这时还没有开始任何一轮，所以不会跑两遍。如果这段时间里程序什么都没报告，就直接算失败，因为它可能已经开始了。
+
+启动 Pi 前设 `PI_NATIVE_CLI_INTERFACE=transcript`，就一直用打印记录。
+
+**不一样的地方。**
+
+- 任务内容是程序的命令行参数，子代理运行期间，同一台机器上的其他用户能在进程列表里看到它。print / exec 方式是从标准输入读的。给子代理的指令仍放在私有文件里。
+- Codex 的完整界面多几个管理自己线程列表的工具。能开新线程、建 worktree 的已关掉，剩下的只看得到这次运行的专用目录。
+- 完整界面的运行日志是逐步的纯文本，不是程序的 JSON 事件。回执里记 `paneInterface: "full"`。
+- Claude Code 插件带的 `Stop` 钩子事先看不出来。启用了插件时，回答会多停到 8 秒，让这种钩子有机会接着跑。
 
 ## 上游已经做了的部分
 
@@ -56,6 +85,8 @@ npm ci --ignore-scripts --prefix native-host
 ## 测试
 
 不需要模型、登录或真终端就能跑的：`npm run typecheck`、`npm run lint`、上游单元测试 `npm run test:unit`、工作台测试 `npm run test:workbench`。
+
+完整界面的测试用两个替身程序在真的伪终端上跑，需要 Linux 和 util-linux 的 `script`，没有就跳过。
 
 自动测试没覆盖的：Herdr 里的真实 Pi 会话，真实的 Claude Code、Codex、Cursor、DeepSeek 命令行和它们的登录。`*-live.mjs` 脚本和 `test/actual-interactive-host.mjs` 可以手动测这些，其中一些会真的调用付费模型。
 
