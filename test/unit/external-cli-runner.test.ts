@@ -275,7 +275,8 @@ process.stdout.write('ok');`);
 			prompt: "x",
 			asyncDir: dir,
 			stepIndex: 22,
-			preflight: { id: "wide-timeout", versionArgs: [scriptPath, "--version"], helpArgs: [scriptPath, "--help"], probeTimeoutMs: 6_000 },
+			// Workbench fork: the local probe ceiling is 15 s (upstream 5 s), since real CLIs start slowly.
+			preflight: { id: "wide-timeout", versionArgs: [scriptPath, "--version"], helpArgs: [scriptPath, "--help"], probeTimeoutMs: 16_000 },
 		});
 		assert.equal(widened.exitCode, 1);
 		assert.match(widened.error ?? "", /probeTimeoutMs may only narrow/);

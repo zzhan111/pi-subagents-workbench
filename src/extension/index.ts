@@ -1266,7 +1266,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	// Only new invocations switch factories. Existing children, workflows and supervisor work drain normally.
 	let activationInFlight: Promise<void> | undefined;
-	pi.registerCommand("workbench", {
+	if (slashCommandsEnabled) pi.registerCommand("workbench", {
 		description: "Opt this session into the native Herdr workbench backend without reloading.",
 		async handler(_args, ctx) {
 			if (nativeWorkbench && currentWorkbenchActivationState() === "enabled") {
@@ -1352,7 +1352,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 			try { await attempt.promise; return nativeWorkbench.state(); }
 			finally { signal?.removeEventListener("abort", cancel); }
 		};
-		pi.registerCommand("workbench-finish", {
+		if (slashCommandsEnabled) pi.registerCommand("workbench-finish", {
 			description: "Finish the explicit root task after owned work and native cleanup, then choose WORKBENCH MODE.",
 			async handler(_args, ctx) {
 				const controller = new AbortController();

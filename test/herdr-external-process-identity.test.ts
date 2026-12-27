@@ -25,7 +25,8 @@ test("missing identity does not match", () => {
 
 test("conflicting identities do not match", () => {
 	assert.equal(matches({ ...live, argv0: "node" }), false);
-	assert.equal(matches({ ...live, argv: ["node", "codex"], argv0: "codex" }), false);
+	// argv0 is authoritative when present, as in upstream: argv may start with an implementation wrapper.
+	assert.equal(matches({ ...live, argv: ["node", "codex"], argv0: "codex" }), true);
 	assert.equal(matches({ ...live, argv: ["node", "codex"] }), false);
 });
 
