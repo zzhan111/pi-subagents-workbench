@@ -10,7 +10,9 @@ const execFileAsync = promisify(execFile);
 type HerdrProbe = (bin: string, args: string[], options: { encoding: "utf8"; timeout: number }) => Promise<string>;
 
 /** Pinned SDK interactive-mode source digest required by native-host/sdk-interactive-fork.mjs. */
-export const REQUIRED_INTERACTIVE_SDK_SHA256 = "718980c4931aa457ba8f531c07c0f2ef4d2c8f1f660f044028029f59f11daa2c";
+/** The one Pi SDK release the native host is pinned to. The interactive-mode fork and provider reconstruction are checked against it. */
+export const NATIVE_SDK_VERSION = "1.12.0";
+export const REQUIRED_INTERACTIVE_SDK_SHA256 = "98b4ecfe760702d879d1ad496683002857031fcdb25e5dcbf26d5212828b0b51";
 
 export type WorkbenchActivationState = "disabled" | "activating" | "enabled";
 
@@ -57,8 +59,8 @@ export function resolvePinnedSdkInteractive(packageRoot: string): { sdkPackageRo
 	);
 	const sdkPackageRoot = dirname(sdkPackageJson);
 	const packageJson = JSON.parse(readFileSync(sdkPackageJson, "utf8")) as { name?: string; version?: string };
-	if (packageJson.name !== "@earendil-works/pi-coding-agent" || packageJson.version !== "1.5.0") {
-		throw new Error(`Native workbench requires @earendil-works/pi-coding-agent@1.5.0; found ${packageJson.name}@${packageJson.version}.`);
+	if (packageJson.name !== "@earendil-works/pi-coding-agent" || packageJson.version !== NATIVE_SDK_VERSION) {
+		throw new Error(`Native workbench requires @earendil-works/pi-coding-agent@${NATIVE_SDK_VERSION}; found ${packageJson.name}@${packageJson.version}.`);
 	}
 	const interactiveModule = requireAbsoluteFile(join(sdkPackageRoot, "dist", "modes", "interactive", "interactive-mode.js"), "Pinned SDK interactive module");
 	const sha256 = createHash("sha256").update(readFileSync(interactiveModule)).digest("hex");
@@ -97,7 +99,7 @@ export async function buildWorkbenchActivationPlan(packageRoot = resolvePackageR
 	exec?: HerdrProbe;
 	hostVersion?: string;
 } = {}): Promise<WorkbenchActivationPlan> {
-	if (options.hostVersion !== "1.5.0") throw new Error(`Native workbench requires current host SDK 1.5.0; found ${options.hostVersion ?? "unknown"}.`);
+	if (options.hostVersion !== NATIVE_SDK_VERSION) throw new Error(`Native workbench requires current host SDK ${NATIVE_SDK_VERSION}; found ${options.hostVersion ?? "unknown"}.`);
 	const root = realpathSync(resolve(packageRoot));
 	const backendModule = resolveNativeBackendModule(root);
 	const sdk = resolvePinnedSdkInteractive(root);

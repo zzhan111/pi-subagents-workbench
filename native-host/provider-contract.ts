@@ -5,6 +5,7 @@ import * as sdk from "@earendil-works/pi-coding-agent";
 import type { ParentProviderRegistry } from "../src/runs/shared/child-session.ts";
 import { splitKnownThinkingSuffix } from "../src/shared/model-info.ts";
 import { nativeHarnessRoute, nativeSdkModelRef } from "./model-routes.ts";
+import { NATIVE_SDK_VERSION } from "../src/runs/shared/workbench-activation.ts";
 
 export function dataOnly(value: unknown): unknown {
 	if (value === undefined || value === null || ["string", "boolean"].includes(typeof value)) return value;
@@ -66,7 +67,7 @@ export function nativeModel(registry: sdk.ModelRegistry, modelRef: string) {
 }
 export async function captureProviderContract(source: ParentProviderRegistry | undefined, modelRef: string, purpose: "launch" | "completion" = "launch"): Promise<ProviderContract> {
 	if (!(source instanceof sdk.ModelRegistry)) throw new Error("Native backend requires the supported SDK ModelRegistry provider source.");
-	if (sdk.VERSION !== "1.5.0") throw new Error("Native backend supports SDK 1.5.0 only.");
+	if (sdk.VERSION !== NATIVE_SDK_VERSION) throw new Error(`Native backend supports SDK ${NATIVE_SDK_VERSION} only.`);
 	const model = nativeModel(source, modelRef);
 	const configs: Array<[string, unknown]> = [];
 	const unported: string[] = [];
@@ -94,7 +95,7 @@ export async function captureProviderContract(source: ParentProviderRegistry | u
 	return { sdkVersion: sdk.VERSION, modelRef: `${model.provider}/${model.id}`, configs, ...(unported.length ? { unportedProviders: unported.sort() } : {}), model: dataOnly(model), authDigest: digest(auth), authStatus: dataOnly(authStatus), files: await files(), environment: Object.fromEntries(Object.entries(process.env).filter(([key, value]) => value !== undefined && /^(HOME$|PI_|OPENAI|CODEX|DEEPSEEK|HTTP_PROXY$|HTTPS_PROXY$|ALL_PROXY$|NO_PROXY$|SSL_CERT|NODE_EXTRA_CA_CERTS$)/u.test(key))) as Record<string, string> };
 }
 export async function verifyProviderContract(contract: ProviderContract, inheritEnvironment = true): Promise<sdk.ModelRegistry> {
-	if (contract.sdkVersion !== sdk.VERSION || sdk.VERSION !== "1.5.0") throw new Error("Native SDK provider implementation revision differs.");
+	if (contract.sdkVersion !== sdk.VERSION || sdk.VERSION !== NATIVE_SDK_VERSION) throw new Error("Native SDK provider implementation revision differs.");
 	if (inheritEnvironment) {
 		for (const key of Object.keys(process.env)) if (/^(PI_|OPENAI|CODEX|DEEPSEEK|HTTP_PROXY$|HTTPS_PROXY$|ALL_PROXY$|NO_PROXY$|SSL_CERT|NODE_EXTRA_CA_CERTS$)/u.test(key)) delete process.env[key];
 		Object.assign(process.env, contract.environment, { PI_SUBAGENT_CHILD: "1", PI_ASYNC_NATIVE_RUNNER: "1" });

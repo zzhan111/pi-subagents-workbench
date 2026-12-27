@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 const sdkRoot = new URL("./", import.meta.resolve("@earendil-works/pi-coding-agent"));
 const sourceUrl = new URL("modes/interactive/interactive-mode.js", sdkRoot);
 let source = await readFile(sourceUrl, "utf8");
-if (createHash("sha256").update(source).digest("hex") !== "718980c4931aa457ba8f531c07c0f2ef4d2c8f1f660f044028029f59f11daa2c") throw new Error("Unsupported SDK interactive source revision.");
+if (createHash("sha256").update(source).digest("hex") !== "98b4ecfe760702d879d1ad496683002857031fcdb25e5dcbf26d5212828b0b51") throw new Error("Unsupported SDK interactive source revision.");
 const marker = "    async shutdown(options) {\n";
 if (source.split(marker).length !== 2) throw new Error("SDK shutdown patch target changed.");
 source = source.replace(marker, `${marker}        if (this.options.onShutdown) {\n            await this.options.onShutdown(options);\n            return;\n        }\n`);

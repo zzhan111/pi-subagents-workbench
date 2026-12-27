@@ -56,7 +56,7 @@ const apiKeySource = new sdk.ModelRegistry(await sdk.ModelRuntime.create());
 for (const modelRef of ['openai/gpt-5.5', 'openai/gpt-6.1-sol']) {
  const contract = await captureProviderContract(apiKeySource, `${modelRef}:high`);
  assert.equal(contract.modelRef, modelRef);
- assert.equal(contract.sdkVersion, '1.5.0');
+ assert.equal(contract.sdkVersion, '1.12.0');
  await assert.rejects(verifyProviderContract({ ...contract, sdkVersion: '1.4.0' }, false), /implementation revision differs/u);
  const registry = await verifyProviderContract(contract, false);
  const resolved = nativeModel(registry, modelRef);

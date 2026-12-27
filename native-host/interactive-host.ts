@@ -8,7 +8,7 @@ import { createDefaultChildSessionFactory, type ChildSessionFactory } from "../s
 export function createInteractiveChildSessionFactory(requestShutdown: () => Promise<void> = async () => { throw new Error("No owner shutdown route."); }): ChildSessionFactory {
 	if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Interactive child host requires its own TTY.");
 	for (const name of ["AgentSessionRuntime", "InteractiveMode", "createAgentSession", "DefaultResourceLoader", "ModelRuntime"] as const) {
-		if (typeof sdk[name] !== "function") throw new Error(`Pi 1.5.0 host capability unavailable: ${name}`);
+		if (typeof sdk[name] !== "function") throw new Error(`Pinned Pi SDK host capability unavailable: ${name}`);
 	}
 	let allocated = false;
 	const factory = createDefaultChildSessionFactory({

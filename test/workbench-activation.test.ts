@@ -35,8 +35,8 @@ test("activation rejects an unsupported SDK and tampered interactive source", ()
 	try {
 		mkdirSync(join(sdk, "dist/modes/interactive"), { recursive: true });
 		writeFileSync(join(sdk, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.3.0" }));
-		assert.throws(() => resolvePinnedSdkInteractive(fakeRoot), /requires @earendil-works\/pi-coding-agent@1\.5\.0/);
-		writeFileSync(join(sdk, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.5.0" }));
+		assert.throws(() => resolvePinnedSdkInteractive(fakeRoot), /requires @earendil-works\/pi-coding-agent@1\.12\.0/);
+		writeFileSync(join(sdk, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.12.0" }));
 		writeFileSync(join(sdk, "dist/modes/interactive/interactive-mode.js"), "tampered");
 		assert.throws(() => resolvePinnedSdkInteractive(fakeRoot), /Unsupported SDK interactive source revision/);
 	} finally {
@@ -60,7 +60,7 @@ test("activation plan validates Herdr identities through an injected probe", asy
 		process.env.HERDR_WORKSPACE_ID = "ws-a";
 		let ticks = 0;
 		const timer = setInterval(() => ticks++, 5);
-		const plan = await buildWorkbenchActivationPlan(root, { hostVersion: "1.5.0",
+		const plan = await buildWorkbenchActivationPlan(root, { hostVersion: "1.12.0",
 			exec: async (_bin, args) => {
 				assert.deepEqual(args, ["pane", "get", "pane-a"]);
 				await new Promise(resolve => setTimeout(resolve, 40));
@@ -104,12 +104,12 @@ test("activation refuses mismatched Herdr identities and missing env", async () 
 	};
 	try {
 		delete process.env.HERDR_ENV;
-		await assert.rejects(buildWorkbenchActivationPlan(root, { hostVersion: "1.5.0", exec: async () => "{}" }), /HERDR_ENV/);
+		await assert.rejects(buildWorkbenchActivationPlan(root, { hostVersion: "1.12.0", exec: async () => "{}" }), /HERDR_ENV/);
 		process.env.HERDR_ENV = "1";
 		process.env.HERDR_PANE_ID = "pane-a";
 		process.env.HERDR_TAB_ID = "tab-a";
 		process.env.HERDR_WORKSPACE_ID = "ws-a";
-		await assert.rejects(buildWorkbenchActivationPlan(root, { hostVersion: "1.5.0",
+		await assert.rejects(buildWorkbenchActivationPlan(root, { hostVersion: "1.12.0",
 			exec: async () => JSON.stringify({ result: { pane: { pane_id: "pane-a", tab_id: "other", workspace_id: "ws-a" } } }),
 		}), /identities do not match/);
 	} finally {
@@ -169,7 +169,7 @@ test("Pi 1.5 host activates with a verified child SDK and matching Herdr identit
 		process.env.HERDR_TAB_ID = "tab-a";
 		process.env.HERDR_WORKSPACE_ID = "ws-a";
 		const plan = await buildWorkbenchActivationPlan(root, {
-			hostVersion: "1.5.0",
+			hostVersion: "1.12.0",
 			exec: async () => JSON.stringify({ result: { pane: { pane_id: "pane-a", tab_id: "tab-a", workspace_id: "ws-a" } } }),
 		});
 		assert.equal(plan.backendModule, resolveNativeBackendModule(root));
@@ -184,9 +184,9 @@ test("Pi 1.5 host activates with a verified child SDK and matching Herdr identit
 });
 
 test("current host SDK must be supported independently of the bundled child SDK", async () => {
-	await assert.rejects(buildWorkbenchActivationPlan(root, { hostVersion: "1.4.0" }), /current host SDK 1.5.0; found 1.4.0/);
-	await assert.rejects(buildWorkbenchActivationPlan(root, { hostVersion: "1.3.0" }), /current host SDK 1.5.0/);
-	await assert.rejects(buildWorkbenchActivationPlan(root), /current host SDK 1.5.0/);
+	await assert.rejects(buildWorkbenchActivationPlan(root, { hostVersion: "1.4.0" }), /current host SDK 1.12.0; found 1.4.0/);
+	await assert.rejects(buildWorkbenchActivationPlan(root, { hostVersion: "1.3.0" }), /current host SDK 1.12.0/);
+	await assert.rejects(buildWorkbenchActivationPlan(root), /current host SDK 1.12.0/);
 });
 
 test("unconfirmed and failed reload restore environment and permit retry", async () => {
