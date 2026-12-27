@@ -28,7 +28,7 @@ import {
 	TEMP_ROOT_DIR,
 	truncateOutput,
 } from "../../shared/types.ts";
-import { nativeHarnessAccess, nativeHarnessRoute } from "../../../native-host/model-routes.ts";
+import { claudeCliRouteEnabled, nativeHarnessAccess, nativeHarnessRoute } from "../../../native-host/model-routes.ts";
 import {
 	DEFAULT_CONTROL_CONFIG,
 	buildControlEvent,
@@ -2064,7 +2064,7 @@ async function runSyncCompletionInner(
 	for (let attemptIndex = 0; attemptIndex < 2; attemptIndex++) {
 		const outputSnapshot = captureSingleOutputSnapshot(options.outputPath);
 		// A Fast request stays on the Pi path, where upstream refuses it for non-Responses models before any child starts.
-		const attemptResult = candidate && !(options.fast ?? agent.fast) && nativeHarnessRoute(candidate).harness === "claude-cli"
+		const attemptResult = candidate && !(options.fast ?? agent.fast) && claudeCliRouteEnabled() && nativeHarnessRoute(candidate).harness === "claude-cli"
 			? await runClaudeCodeAttempt(runtimeCwd, agent, recoveryPrompt, candidate, attemptOptions, acceptancePrompt ? `${systemPrompt}\n${acceptancePrompt}` : systemPrompt)
 			: await runSingleAttempt(runtimeCwd, agent, recoveryPrompt, candidate, attemptOptions, {
 			sessionEnabled,

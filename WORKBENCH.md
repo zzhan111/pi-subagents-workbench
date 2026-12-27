@@ -34,7 +34,7 @@ These parts of the original patch were replaced by upstream 0.91 code:
 
 ## Behaviour changes compared with upstream
 
-- Anthropic children run through the Claude Code CLI instead of Pi, also outside the workbench. A Fast request stays on Pi, so upstream's refusal for non-Responses models still applies.
+- Anthropic children run through the Claude Code CLI instead of Pi, also outside the workbench. Set `PI_SUBAGENTS_CLAUDE_CLI_ROUTE=0` to keep them on Pi outside the workbench; upstream's test setup does this, because those tests exercise the Pi path. A Fast request stays on Pi either way, so upstream's refusal for non-Responses models still applies.
 - Codex and Cursor parsers ignore lifecycle events that arrive after the terminal event. A trailing error still fails the run.
 - Cursor Agent is launched with `--trust`. Note that the receipt's safety profile still says `workspaceTrust: "existing-required"`.
 - Local CLI preflight probes may take up to 15 s (upstream allows 5 s), because real CLIs start slowly.

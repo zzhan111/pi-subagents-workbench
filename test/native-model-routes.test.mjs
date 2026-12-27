@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 
 const {
+	claudeCliRouteEnabled,
 	nativeHarnessRoute,
 	nativeHarnessAccess,
 	nativeHarnessAdapter,
@@ -226,4 +227,9 @@ assert.equal(nativeHarnessAdapter({ harness: 'claude-cli', launch: 'external-cli
 	assert.deepEqual(ok.finish(), { state: 'completed', output: 'OK-TOOL' });
 }
 
-console.log('PASS: nativeHarnessRoute provider table, thinking-suffix strip, undeclared→pi-sdk, access/adapter mapping, anthropic→claude-cli, Claude --model dash mapping, exact tool ceilings, intersected ceiling fail-closed');
+// The Claude Code CLI route is on unless PI_SUBAGENTS_CLAUDE_CLI_ROUTE=0 (upstream's test setup turns it off).
+assert.equal(claudeCliRouteEnabled({}), true);
+assert.equal(claudeCliRouteEnabled({ PI_SUBAGENTS_CLAUDE_CLI_ROUTE: '1' }), true);
+assert.equal(claudeCliRouteEnabled({ PI_SUBAGENTS_CLAUDE_CLI_ROUTE: '0' }), false);
+
+console.log('PASS: claudeCliRouteEnabled switch, nativeHarnessRoute provider table, thinking-suffix strip, undeclared→pi-sdk, access/adapter mapping, anthropic→claude-cli, Claude --model dash mapping, exact tool ceilings, intersected ceiling fail-closed');

@@ -35,6 +35,11 @@ export function nativeSdkModelRef(ref: string): string {
 	throw new Error(`Native backend supports ${[...NATIVE_SDK_MODEL_REFS].join(", ")}, openrouter/*, and other third-party Claude models only.`);
 }
 
+/** Outside the workbench, official Anthropic children run through the Claude Code CLI unless PI_SUBAGENTS_CLAUDE_CLI_ROUTE=0. Upstream's tests set it to 0, since they exercise the Pi path. */
+export function claudeCliRouteEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+	return env.PI_SUBAGENTS_CLAUDE_CLI_ROUTE !== "0";
+}
+
 export function nativeHarnessRoute(modelRef: string): NativeHarnessRoute {
 	const { baseModel } = splitKnownThinkingSuffix(modelRef);
 	const provider = baseModel.split("/")[0] ?? "";

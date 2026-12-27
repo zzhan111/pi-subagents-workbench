@@ -841,12 +841,13 @@ export async function runSingleStepInner(
 		const nativeBridge = process.env.PI_NATIVE_WORKBENCH_DIR && process.env.PI_SUBAGENT_LOCAL_BACKEND_MODULE
 			? await import("../../../native-host/cli-launch.ts")
 			: undefined;
-		const { nativeHarnessRoute, nativeHarnessAdapter, nativeHarnessAccess } = await import("../../../native-host/model-routes.ts");
+		const { claudeCliRouteEnabled, nativeHarnessRoute, nativeHarnessAdapter, nativeHarnessAccess } = await import("../../../native-host/model-routes.ts");
 		const baseModel = splitKnownThinkingSuffix(step.model).baseModel;
 		const route = nativeHarnessRoute(baseModel);
 		// Outside Workbench only official Anthropic children change harness: Pi holds no
 		// Anthropic credential of its own, while the Claude Code CLI owns that login.
-		if (nativeBridge?.nativeCliBackendEnabled() || route.harness === "claude-cli") {
+		// A Fast request stays on the Pi path, where upstream refuses it for non-Responses models.
+		if (nativeBridge?.nativeCliBackendEnabled() || (route.harness === "claude-cli" && claudeCliRouteEnabled() && !step.fast)) {
 			// Access must follow the same intersected plan as the Pi path. Fail closed to
 			// read-only when the plan is unavailable rather than widening an inherited ceiling.
 			const access = !resolvedTaskToolPlan

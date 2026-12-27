@@ -5,7 +5,7 @@ import * as path from "node:path";
 // The root test process starts with no inherited Pi runtime env: a host Pi shell (PI_PACKAGE_DIR, ...) or a
 // pi-subagents child shell (PI_SUBAGENT_CHILD, ...) would otherwise change what the tests exercise.
 // Kept: harness inputs that CI or a developer passes in on purpose. Nested test processes inherit the cleaned env.
-const harnessInput = /^PI_SUBAGENTS_(TEMP_ROOT|TERMINAL_EVIDENCE_DIR|NATIVE_PI_ROOT|NATIVE_SDK|\w+_SMOKE(_\w+)?)$/;
+const harnessInput = /^PI_SUBAGENTS_(TEMP_ROOT|TERMINAL_EVIDENCE_DIR|NATIVE_PI_ROOT|NATIVE_SDK|CLAUDE_CLI_ROUTE|\w+_SMOKE(_\w+)?)$/;
 if (process.env.PI_SUBAGENTS_TEST_LOADER === undefined) {
 	for (const name of Object.keys(process.env)) if (name.startsWith("PI_") && !harnessInput.test(name)) delete process.env[name];
 }
@@ -19,6 +19,8 @@ const tempRoot = configuredTempRoot
 fs.mkdirSync(tempRoot, { recursive: true });
 if (process.platform === "darwin") fs.closeSync(fs.openSync(path.join(tempRoot, ".metadata_never_index"), "a"));
 process.env.PI_SUBAGENTS_TEMP_ROOT = tempRoot;
+// Workbench fork: upstream's tests exercise the Pi path for Anthropic models, so the fork's Claude Code CLI route is off unless a test turns it on.
+process.env.PI_SUBAGENTS_CLAUDE_CLI_ROUTE ??= "0";
 process.env.TMPDIR = tempRoot;
 process.env.TMP = tempRoot;
 process.env.TEMP = tempRoot;

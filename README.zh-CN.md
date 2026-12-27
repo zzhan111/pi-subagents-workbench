@@ -27,7 +27,7 @@
 
 ## 和上游不同的行为
 
-- Anthropic 子代理走 Claude Code 命令行，不走 Pi，工作台外也是。带 Fast 的请求仍然走 Pi，所以上游对非 Responses 模型的拒绝照常生效。
+- Anthropic 子代理走 Claude Code 命令行，不走 Pi，工作台外也是。设 `PI_SUBAGENTS_CLAUDE_CLI_ROUTE=0` 可以让它们在工作台外照旧走 Pi；上游的测试环境就这样设，因为那些测试测的是 Pi 这条路。带 Fast 的请求无论如何都走 Pi，所以上游对非 Responses 模型的拒绝照常生效。
 - Codex 和 Cursor 的解析器忽略结束事件之后的生命周期事件；结束后再来的错误仍然算失败。
 - Cursor Agent 启动时带 `--trust`。注意回执里的安全配置仍写着 `workspaceTrust: "existing-required"`。
 - 本机命令行的预检最长等 15 秒（上游是 5 秒），因为真实的命令行启动慢。
