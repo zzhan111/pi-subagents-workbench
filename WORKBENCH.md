@@ -39,6 +39,7 @@ These parts of the original patch were replaced by upstream 0.91 code:
 - **Cursor trusts the working directory automatically.** Cursor Agent is launched with `--trust`, so it trusts the workspace for that run without asking, including a directory you have never trusted in Cursor. The receipt says so: `workspaceTrust: "explicit-per-run"` (upstream launches without `--trust` and records `"existing-required"`).
 - Local CLI preflight probes may take up to 15 s (upstream allows 5 s), because real CLIs start slowly.
 - A Herdr process row that has no `argv0` is identified by `argv[0]` (Herdr 0.9.1 sends only `argv`). When `argv0` is present it decides, as upstream does. The original patch also rejected rows whose `argv[0]` differed from `argv0`; that broke upstream's wrapper case, so the fork follows upstream there.
+- Herdr pane allocation accepts the agent directory (`~/.pi/agent`) and its `pi-subagents` directory when they are owned by you and not writable by group or others, so a default 0755 install works. Upstream requires both to be 0700. The lock directory itself is still 0700, and no directory's mode is changed.
 - With `enableSlashCommands: false`, `/workbench` and `/workbench-finish` are not registered either. The `workbench_finish` tool still is.
 
 ## Install

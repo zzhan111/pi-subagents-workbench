@@ -32,6 +32,7 @@
 - **Cursor 会自动信任工作目录。** Cursor Agent 启动时带 `--trust`，每次运行都直接信任工作目录、不再询问，包括你从没在 Cursor 里信任过的目录。回执里如实记为 `workspaceTrust: "explicit-per-run"`（上游不带 `--trust`，记为 `"existing-required"`）。
 - 本机命令行的预检最长等 15 秒（上游是 5 秒），因为真实的命令行启动慢。
 - Herdr 进程信息里没有 `argv0` 时，用 `argv[0]` 认进程（Herdr 0.9.1 只给 `argv`）。有 `argv0` 时以它为准，和上游一致。原补丁还会拒绝 `argv[0]` 和 `argv0` 不一致的进程，这和上游「`argv` 可能以包装程序开头」的情况冲突，所以分支按上游处理。
+- 分配 Herdr 窗格时，pi 的数据目录（`~/.pi/agent`）和其中的 `pi-subagents` 只要归你所有、组和其他人写不了就行，所以默认的 755 也能用。上游要求两者都是 700。放锁文件的目录仍是 700，分支不会改任何目录的权限。
 - 设置了 `enableSlashCommands: false` 时，`/workbench` 和 `/workbench-finish` 也不注册；`workbench_finish` 工具照常注册。
 
 ## 安装
