@@ -4,7 +4,19 @@
 
 # pi-subagents
 
-> **This is pi-subagents-workbench, a fork of [pi-subagents](https://github.com/nicobailon/pi-subagents) v0.91.0 by Nico Bailon (MIT).** It adds an opt-in native Herdr workbench: `/workbench` puts each new child in its own Herdr pane as a real interactive Pi session, routes DeepSeek, Codex, Cursor and Claude models to their own CLIs with a supervisor channel back to the parent, and closes the panes when the root task is finished. What the fork adds, what upstream already covered, what was dropped and how to install it from source are in [WORKBENCH.md](WORKBENCH.md) · [中文说明](README.zh-CN.md). Everything below is upstream's README; its `npm:pi-subagents` install line installs upstream, not this fork.
+> **This is pi-subagents-workbench, a fork of [pi-subagents](https://github.com/nicobailon/pi-subagents) v0.91.0 by Nico Bailon (MIT).** It adds an opt-in native Herdr workbench: `/workbench` puts each new child in its own Herdr pane as a real interactive Pi session, routes DeepSeek, Codex, Cursor and Claude models to their own CLIs with a supervisor channel back to the parent, and closes the panes when the root task is finished. What the fork adds, what upstream already covered, what was dropped and how to install it from source are in [WORKBENCH.md](WORKBENCH.md) · [中文说明](README.zh-CN.md). Everything after the install steps below is upstream's README.
+>
+> **Install this fork from GitHub** (not `npm:pi-subagents`, which is upstream):
+
+```bash
+pi remove npm:pi-subagents        # only if upstream pi-subagents is installed
+pi install git:github.com/zzhan111/pi-subagents-workbench
+# The workbench's native host needs its pinned Pi SDK:
+cd ~/.pi/agent/git/github.com/zzhan111/pi-subagents-workbench
+npm ci --ignore-scripts --prefix native-host
+```
+
+Then `/reload` and run `/workbench` inside a Herdr terminal. Details in [WORKBENCH.md](WORKBENCH.md#install).
 
 `pi-subagents` lets Pi delegate work to focused child agents. Use it for code review, scouting, implementation, parallel audits, saved workflows, background jobs, and anything else that benefits from a second or third set of model eyes.
 
@@ -17,10 +29,10 @@ Your agent gets nine small tools in place of 0.90's one large tool and its skill
 ## Install
 
 ```bash
-pi install npm:pi-subagents
+pi install git:github.com/zzhan111/pi-subagents-workbench
 ```
 
-That is the only required step. pi-subagents needs Pi 1.2.0 or newer. Background children use the host's SDK: npm Pi keeps its detached Node runner; the official Pi 1.2.0 Linux x64 standalone release loads the same runner through Pi's embedded SDK, without a separate SDK install. See [Standalone background execution](docs/standalone-background.md) for the supported boundary and validation gate.
+That is the only required step for the ordinary subagents features; the workbench also needs the native host step in [WORKBENCH.md](WORKBENCH.md#install). Upstream's own package is `npm:pi-subagents`. pi-subagents needs Pi 1.2.0 or newer. Background children use the host's SDK: npm Pi keeps its detached Node runner; the official Pi 1.2.0 Linux x64 standalone release loads the same runner through Pi's embedded SDK, without a separate SDK install. See [Standalone background execution](docs/standalone-background.md) for the supported boundary and validation gate.
 
 ## Try this first
 

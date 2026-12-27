@@ -44,17 +44,19 @@ These parts of the original patch were replaced by upstream 0.91 code:
 
 ## Install
 
-Clone the repository, install its dependencies and the native host's pinned SDK, then install it into Pi as a local package. Remove upstream `pi-subagents` first, since both register the same tools.
+Install it from GitHub, then install the native host's pinned SDK in the checkout Pi made. Remove upstream `pi-subagents` first, since both register the same tools.
 
 ```bash
-git clone https://github.com/zzhan111/pi-subagents-workbench
-cd pi-subagents-workbench
-npm ci --ignore-scripts
+pi remove npm:pi-subagents        # only if upstream pi-subagents is installed
+pi install git:github.com/zzhan111/pi-subagents-workbench
+# The workbench's native host needs its pinned Pi SDK:
+cd ~/.pi/agent/git/github.com/zzhan111/pi-subagents-workbench
 npm ci --ignore-scripts --prefix native-host
-pi install "$PWD"
 ```
 
-The workbench needs Pi 1.12.0 and a Herdr terminal. The npm package layout (`npm run build:pkg`) does not include `native-host/` yet, so the workbench only works from a source install for now.
+Then `/reload` (or restart Pi) and run `/workbench` inside a Herdr terminal. If you set `PI_CODING_AGENT_DIR`, Pi's checkout is under that directory instead of `~/.pi/agent`.
+
+The workbench needs Pi 1.12.0 and a Herdr terminal. It is not on npm: the npm package layout (`npm run build:pkg`) does not include `native-host/` yet.
 
 The package keeps the name `pi-subagents` in `package.json`, so extensions that import `pi-subagents/...` entry points keep working when this fork replaces upstream. Publishing it to npm would need a different name.
 

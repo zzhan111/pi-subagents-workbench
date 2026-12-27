@@ -37,17 +37,19 @@
 
 ## 安装
 
-先克隆仓库，装依赖和原生宿主固定的 SDK，再作为本地包装进 Pi。先卸掉上游的 `pi-subagents`，两者注册的是同一批工具。
+从 GitHub 安装，再在 Pi 拉下来的目录里装原生宿主固定的 SDK。先卸掉上游的 `pi-subagents`，两者注册的是同一批工具。
 
 ```bash
-git clone https://github.com/zzhan111/pi-subagents-workbench
-cd pi-subagents-workbench
-npm ci --ignore-scripts
+pi remove npm:pi-subagents        # 只在装过上游 pi-subagents 时需要
+pi install git:github.com/zzhan111/pi-subagents-workbench
+# 工作台的原生宿主需要固定版本的 Pi SDK：
+cd ~/.pi/agent/git/github.com/zzhan111/pi-subagents-workbench
 npm ci --ignore-scripts --prefix native-host
-pi install "$PWD"
 ```
 
-工作台需要 Pi 1.12.0 和 Herdr 终端。npm 打包（`npm run build:pkg`）暂时不包含 `native-host/`，所以工作台目前只能从源码安装。
+然后 `/reload`（或重启 Pi），在 Herdr 终端里运行 `/workbench`。如果设了 `PI_CODING_AGENT_DIR`，Pi 拉下来的目录在那个目录下，而不是 `~/.pi/agent`。
+
+工作台需要 Pi 1.12.0 和 Herdr 终端。它没有发到 npm：npm 打包（`npm run build:pkg`）暂时不包含 `native-host/`。
 
 `package.json` 里的包名仍是 `pi-subagents`，这样替换上游后，引用 `pi-subagents/...` 入口的其他扩展照常能用。要发到 npm 就得换个名字。
 
