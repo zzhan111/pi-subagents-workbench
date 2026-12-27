@@ -8,6 +8,7 @@
 - The native host is pinned to Pi SDK 1.12.0 (was 1.5.0).
 - Claude Code and Codex children in the workbench open their own full interface in their pane. Where that is not possible they keep the transcript view; `PI_NATIVE_CLI_INTERFACE=transcript` always uses it.
 - A workbench pane no longer shows the long launch command at its top.
+- External CLI children find the supervisor server's packages in a checkout installed with `pi install git:`. They failed to start there before.
 
 ## [0.91.0] - 2026-12-20
 

@@ -2,6 +2,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { peerPaths } from "./peer-paths.mjs";
 process.env.JITI_ALIAS = JSON.stringify(peerPaths);
+// Pi leaves typebox out of an installed checkout, so every peer must come from the native host's own packages.
+process.env.PI_ASYNC_NATIVE_RUNNER = "1";
 await import("../runner-peer-preload.mjs");
 const { Check } = await import("typebox/value");
 const { createNativeSupervisorTool } = await import("../src/intercom/native-supervisor-channel.ts");

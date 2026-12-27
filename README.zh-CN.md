@@ -76,6 +76,8 @@ cd ~/.pi/agent/git/github.com/zzhan111/pi-subagents-workbench
 npm ci --ignore-scripts --prefix native-host
 ```
 
+每次用 `pi update` 更新这个包之后，都要再跑一遍最后那条 `npm ci`：Pi 更新时会清空这个目录里额外装的东西。
+
 然后 `/reload`（或重启 Pi），在 Herdr 终端里运行 `/workbench`。如果设了 `PI_CODING_AGENT_DIR`，Pi 拉下来的目录在那个目录下，而不是 `~/.pi/agent`。
 
 工作台需要 Pi 1.12.0 和 Herdr 终端。它没有发到 npm：npm 打包（`npm run build:pkg`）暂时不包含 `native-host/`。

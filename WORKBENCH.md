@@ -83,6 +83,8 @@ cd ~/.pi/agent/git/github.com/zzhan111/pi-subagents-workbench
 npm ci --ignore-scripts --prefix native-host
 ```
 
+Run that last `npm ci` again after every `pi update` of this package: Pi clears the checkout when it updates.
+
 Then `/reload` (or restart Pi) and run `/workbench` inside a Herdr terminal. If you set `PI_CODING_AGENT_DIR`, Pi's checkout is under that directory instead of `~/.pi/agent`.
 
 The workbench needs Pi 1.12.0 and a Herdr terminal. It is not on npm: the npm package layout (`npm run build:pkg`) does not include `native-host/` yet.

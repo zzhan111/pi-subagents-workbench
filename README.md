@@ -16,6 +16,8 @@ cd ~/.pi/agent/git/github.com/zzhan111/pi-subagents-workbench
 npm ci --ignore-scripts --prefix native-host
 ```
 
+Run that last `npm ci` again after every `pi update` of this package: Pi clears the checkout when it updates.
+
 Then `/reload` and run `/workbench` inside a Herdr terminal. Details in [WORKBENCH.md](WORKBENCH.md#install).
 
 `pi-subagents` lets Pi delegate work to focused child agents. Use it for code review, scouting, implementation, parallel audits, saved workflows, background jobs, and anything else that benefits from a second or third set of model eyes.
