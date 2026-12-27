@@ -34,6 +34,12 @@ assert.equal(descriptor.runtime.fanoutChild, true);
 assert.equal(descriptor.runtime.maxDepth, 3);
 assert.deepEqual(descriptor.session.tools, launch.tools);
 assert.equal(descriptor.session.systemPrompt, launch.systemPrompt);
+// A background run sets the startup AbortSignal on the launch after it is built (run-child-session.ts).
+// The signal is not data and stays with the owner; the descriptor must still serialize.
+launch.signal = new AbortController().signal;
+const signalled = dataOnly(owner.descriptor());
+assert.equal("signal" in signalled.session, false);
+delete launch.signal;
 const host = materializeCanonicalChild(descriptor, owner.receive);
 const diagnostic = { required: ["read"], available: [], missing: ["read"] };
 host.launch.runtime.toolDiagnostic(diagnostic);

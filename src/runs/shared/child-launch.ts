@@ -172,7 +172,7 @@ function registerCanonicalChildOwner(launch: ChildSessionLaunch, runner: boolean
 	canonicalOwners.set(launch, {
 		descriptor() {
 			if (launch.hooks !== hooks || hooks.length !== factories.length || factories.some((factory, index) => hooks[index]?.factory !== factory) || launch.runtime !== runtime || launch.onExtensionError !== reporting) throw new Error("Canonical launch hooks/runtime/reporting changed after construction.");
-			const { hooks: _hooks, runtime: _runtime, parentProviderRegistry: _providers, onExtensionError: _error, ...session } = launch;
+			const { hooks: _hooks, runtime: _runtime, parentProviderRegistry: _providers, onExtensionError: _error, signal: _signal, ...session } = launch;
 			return { revision: CHILD_HOOK_REVISION, session, runtime: runtimeData, runner };
 		},
 		receive(record) {

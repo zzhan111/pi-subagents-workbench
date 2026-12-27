@@ -8,7 +8,7 @@ type RuntimeData = Omit<ChildRuntimeConfig, "toolDiagnostic" | "runtimeAcknowled
 };
 export interface CanonicalChildDescriptor {
 	revision: typeof CHILD_HOOK_REVISION;
-	session: Omit<ChildSessionLaunch, "hooks" | "runtime" | "parentProviderRegistry" | "onExtensionError">;
+	session: Omit<ChildSessionLaunch, "hooks" | "runtime" | "parentProviderRegistry" | "onExtensionError" | "signal">;
 	runtime: RuntimeData;
 	runner: boolean;
 }
