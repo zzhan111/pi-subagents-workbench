@@ -10,6 +10,7 @@ import { createCapacityResilientJsonWriter } from "../../shared/capacity-resilie
 import { isRetryableFileSystemError, isStorageCapacityError } from "../../shared/file-system-retry.ts";
 import { reportSessionWarning } from "../../shared/session-warnings.ts";
 import { resolveEffectiveThinking, toModelInfo, type ModelInfo } from "../../shared/model-info.ts";
+import { assertBatchModelDiversity, resolveWorkflowChildLaunchModel, type ModelDiversityPolicy } from "../shared/model-diversity.ts";
 import {
 	beginForegroundChild,
 	finishForegroundChild,
@@ -4290,6 +4291,27 @@ function applyWorkflowChildOutputClaims(target: Map<string, string>, claims: Map
 	for (const [resolved, key] of claims) target.set(resolved, key);
 }
 
+/** Refuse a runs.all batch that declared modelDiversity unless its resolved launch models prove it. */
+function assertWorkflowBatchModelDiversity(input: {
+	batch?: { modelDiversity?: ModelDiversityPolicy };
+	calls: Array<{ key: string; params: Record<string, unknown> }>;
+	workflowDefaults: SubagentParamsLike;
+	workflowCwd: string;
+	discoverAgents: (cwd: string, scope: AgentScope) => { agents: AgentConfig[] };
+	agents: AgentConfig[];
+	parentModel?: ParentModel | null;
+	availableModels: () => ModelInfo[];
+}): void {
+	if (!input.batch?.modelDiversity) return;
+	const availableModels = input.availableModels();
+	assertBatchModelDiversity(input.batch.modelDiversity, input.calls.map(({ key, params }) => {
+		const childCwd = resolveWorkflowChildLocalCwd({ workflowCwd: input.workflowCwd, discoverAgents: input.discoverAgents, agents: input.agents, workflowAgentScope: input.workflowDefaults.agentScope, params });
+		const discovered = input.discoverAgents(childCwd, resolveExecutionAgentScope(params.agentScope ?? input.workflowDefaults.agentScope)).agents;
+		const agents = typeof params.agent === "string" && resolveAgentName(params.agent, discovered).agent ? discovered : input.agents;
+		return resolveWorkflowChildLaunchModel({ key, params, workflowDefaults: input.workflowDefaults as Record<string, unknown>, agents, parentModel: input.parentModel ?? undefined, availableModels });
+	}));
+}
+
 function prepareWorkflowChildLaunchParams(input: {
 	workflowDefaults: SubagentParamsLike;
 	childParams: Record<string, unknown>;
@@ -6437,6 +6459,17 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 				try {
 					disposeWorkflowSteerInbox = watchAsyncControlInbox(asyncDir, {
 						onSteer: deliverWorkflowSteerRequest,
+						onStop: (request) => {
+							const stopChild = deps.state.workflowChildStops?.get(workflowRunId);
+							if (request.childId !== undefined || request.targetIndex !== undefined) {
+								const resolved = resolveAsyncStatusChild(status, request.childId ?? `step:${request.targetIndex}`);
+								if (resolved.ok && isStoppableAsyncStatusStep(resolved.child.step)) stopChild?.(resolved.child.id, "Workflow child stopped.");
+								return;
+							}
+							// Scheduled owners isolate their controllers; external controls arrive through this inbox.
+							stopStoppableAsyncStatusChildren(status, stopChild, "Workflow stopped.");
+							controller.abort(new Error("Workflow stopped."));
+						},
 						onError: (error, phase, request) => {
 							const reason = error instanceof Error ? error.message : String(error);
 							appendWorkflowEvent({ type: "subagent.workflow.steer_inbox_unavailable", phase, error: reason });
@@ -6753,8 +6786,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									persist({ tolerateStatusWriteFailure: true });
 								} });
 							},
-							admit: async (calls, admissionSignal) => {
+							admit: async (calls, admissionSignal, batch) => {
 								admitEnabledWorkflowChildren(calls);
+								assertWorkflowBatchModelDiversity({ batch, calls, workflowDefaults: workflowChildDefaults, workflowCwd, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, parentModel: workflowParentModel, availableModels: () => ctx.modelRegistry.getAvailable().map(toModelInfo) });
 								await preflightWorkflowWorktrees({ workflowDefaults: workflowChildDefaults, defaultWorktree: deps.config.worktree, calls, ctxCwd: parentCwd, signal: admissionSignal, deadlineAt: workflowDeadlineAt });
 								const outputClaims = workflowChildOutputClaims({ ctxCwd: parentCwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, entries: calls });
 								status.runFanoutBudget = claimRunFanoutBatch(workflowFanoutBudget, calls.map(({ key }) => `workflow[${key}]`));
@@ -7087,8 +7121,9 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 						}
 						sendWorkflowProgress();
 					},
-					admit: async (calls, admissionSignal) => {
+					admit: async (calls, admissionSignal, batch) => {
 						admitEnabledWorkflowChildren(calls);
+						assertWorkflowBatchModelDiversity({ batch, calls, workflowDefaults: workflowChildDefaults, workflowCwd, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, parentModel: workflowParentModel, availableModels: () => ctx.modelRegistry.getAvailable().map(toModelInfo) });
 						await preflightWorkflowWorktrees({ workflowDefaults: workflowChildDefaults, defaultWorktree: deps.config.worktree, calls, ctxCwd: ctx.cwd, signal: admissionSignal, deadlineAt: workflowDeadlineAt });
 						const outputClaims = workflowChildOutputClaims({ ctxCwd: ctx.cwd, workflowCwd, artifactsDir: workflowArtifactsDir, workflowRunId: foregroundWorkflowRunId, aggregateOutputPath: workflowAggregateOutputPath, configuredOutputBaseDir, discoverAgents: discoverWorkflowAgents, agents: workflowAgents, workflowAgentScope: workflowChildDefaults.agentScope, state: deps.state, claimedOutputPaths, entries: calls });
 						claimRunFanoutBatch(workflowFanoutBudget, calls.map(({ key }) => `workflow[${key}]`));

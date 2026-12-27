@@ -785,9 +785,18 @@ function runsAllItemThenableInfo(item, index) {
 
 let warnedPermissiveRunsAll = false;
 
-function launchRunsAll(items, generatedLaneKeys) {
+function runsAllModelDiversity(options) {
+  if (options === undefined) return undefined;
+  if (!options || typeof options !== "object" || Array.isArray(options)) throw new Error("runs.all options must be an object.");
+  for (const option of Object.keys(options)) if (option !== "modelDiversity") throw new Error("runs.all options contain unsupported field '" + option + "'.");
+  if (options.modelDiversity !== undefined) assertJsonValue(options.modelDiversity, "runs.all modelDiversity");
+  return options.modelDiversity;
+}
+
+function launchRunsAll(items, generatedLaneKeys, modelDiversity) {
   if (!Array.isArray(items)) throw new Error("runs.all(items) requires an array.");
   const anyThenable = items.some((item, index) => runsAllItemThenableInfo(item, index) !== null);
+  if (anyThenable && modelDiversity !== undefined) throw new Error("runs.all modelDiversity needs config objects; runs.run(...) launches have already started and cannot be checked.");
   if (anyThenable) return launchRunsAllPermissive(items);
   const fingerprints = new Map(runFingerprints);
   const calls = [];
@@ -800,7 +809,7 @@ function launchRunsAll(items, generatedLaneKeys) {
     calls.push({ key, params });
   }
   runFingerprints = fingerprints;
-  const batch = { id: "batch-" + (++nextCallId), calls };
+  const batch = { id: "batch-" + (++nextCallId), calls, ...(modelDiversity !== undefined ? { modelDiversity } : {}) };
   const launched = calls.map(({ key, params }, index) => runHostCall(key, params, true, batch, generatedLaneKeys?.[index]));
   return { calls, launched };
 }
@@ -839,8 +848,8 @@ const runs = Object.freeze({
     const launched = runHostCall(key, params, false);
     return trackRunObservation([{ key, operation: "run", callId: launched.callId }], launched.promise.then(decorateWorkflowChildResult));
   },
-  all(items) {
-    const { calls, launched } = launchRunsAll(items);
+  all(items, options) {
+    const { calls, launched } = launchRunsAll(items, undefined, runsAllModelDiversity(options));
     return trackRunObservation(launched.map(({ key, callId }) => ({ key, operation: "run", callId })), trackPromiseCombinator(launched.map(({ promise }) => promise), (values) => Promise.all(values).then((results) => wrapRunsAllResults(results.map(decorateWorkflowChildResult), calls.map(({ key }) => key)))));
   },
   lanes(laneSpecs) {

@@ -596,6 +596,8 @@ export class ScheduledRunManager {
 	private readonly contexts = new Map<string, ExtensionContext>();
 	private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly observedAsyncIds = new Set<string>();
+	private suspended = false;
+	private pendingLaunches = 0;
 	private readonly now: () => number;
 	private readonly randomId: () => string;
 	private readonly timersApi: ScheduledRunTimers;
@@ -611,6 +613,17 @@ export class ScheduledRunManager {
 	bindSession(ctx: ExtensionContext): void {
 		if (!scheduledRunsEnabled(this.deps.config)) return;
 		this.selectProject(ctx.cwd, ctx);
+	}
+
+	suspend(): void {
+		this.suspended = true;
+		this.stopTimers();
+	}
+
+	resume(): void {
+		if (!this.suspended) return;
+		this.suspended = false;
+		for (const store of this.stores.values()) this.restore(store);
 	}
 
 	stop(): void {
@@ -640,6 +653,10 @@ export class ScheduledRunManager {
 		} catch (error) {
 			return textResult(error instanceof Error ? error.message : String(error), undefined, undefined, true);
 		}
+	}
+
+	hasLiveLaunches(): boolean {
+		return this.pendingLaunches > 0;
 	}
 
 	observedCompletionRunIds(): Set<string> {
@@ -954,7 +971,7 @@ export class ScheduledRunManager {
 
 	private arm(schedule: ScheduleRecord, store: ScheduleStore, notBefore?: number): void {
 		this.clearTimer(store, schedule.id);
-		if (schedule.paused) return;
+		if (schedule.paused || this.suspended) return;
 		const next = nextRunAt(schedule);
 		if (next === undefined) return;
 		const timer = this.timersApi.setTimeout(() => {
@@ -998,6 +1015,7 @@ export class ScheduledRunManager {
 
 	private async fire(store: ScheduleStore, id: string): Promise<void> {
 		this.clearTimer(store, id);
+		if (this.suspended) return;
 		// Schedules are project-scoped and shared, and `delete` only clears the
 		// timer inside the deleting process. Another session can therefore remove
 		// a schedule while this process still holds an armed timer for it; there
@@ -1083,6 +1101,7 @@ export class ScheduledRunManager {
 		}
 		if (!claimed) return this.skipLostClaim(store, schedule.id, run, planned, now);
 		schedule = claimed;
+		this.pendingLaunches++;
 		try {
 			const result = await this.deps.launch(executionParams(schedule, dueReason === "manual" ? quiet === true : schedule.quiet === true), this.requireContext(store), new AbortController().signal);
 			const asyncId = result.details?.asyncId ?? result.details?.runId;
@@ -1127,6 +1146,8 @@ export class ScheduledRunManager {
 				this.arm(latest, store);
 			}
 			return run;
+		} finally {
+			this.pendingLaunches--;
 		}
 	}
 

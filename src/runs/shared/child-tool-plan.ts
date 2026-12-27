@@ -296,6 +296,35 @@ function expandSubagentTools(tools: readonly string[]): string[] {
 	return [...new Set(tools.flatMap((tool) => tool === "subagent" ? names : [tool]))];
 }
 
+
+/** Claude CLI cannot inherit Pi defaults at runtime; materialize the routed allowlist here. */
+export function resolveClaudeCliToolPlan(
+	plan: PiLaunchToolPlan,
+	hostAvailableBuiltins?: readonly string[],
+): { tools: string[]; requiredTools: string[] } {
+	if (plan.explicitToolAllowlist) {
+		return {
+			tools: [...plan.effectiveToolAllowlist],
+			requiredTools: [...plan.requiredChildTools],
+		};
+	}
+	const excluded = new Set(plan.excludeTools);
+	const ceiling = plan.capabilityCeiling?.allowedTools;
+	const hostBase =
+		hostAvailableBuiltins !== undefined
+			? hostAvailableBuiltins.filter((tool) => PI_BUILTIN_TOOL_NAMES.has(tool))
+			: plan.effectiveToolAllowlist.length > 0
+				? plan.effectiveToolAllowlist.filter((tool) => PI_BUILTIN_TOOL_NAMES.has(tool))
+				: [...PI_BUILTIN_TOOL_NAMES];
+	const builtins = hostBase.filter(
+		(tool) => !excluded.has(tool) && (ceiling === undefined || ceiling.includes(tool)),
+	);
+	return {
+		tools: [...new Set([...builtins, ...plan.effectiveMcpTools, ...plan.internalTools])],
+		requiredTools: [],
+	};
+}
+
 export function resolvePiLaunchToolPlan(
 	input: ResolvePiLaunchToolPlanInput,
 ): PiLaunchToolPlan {

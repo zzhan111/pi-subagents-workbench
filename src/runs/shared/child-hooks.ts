@@ -96,29 +96,47 @@ export function createChildHooks(config: ChildRuntimeConfig): ChildHookExtension
 	return childHooks(config);
 }
 
-/** Launch-owned bookkeeping, paired with the same private hook certificate (no callback registration API). */
-export function createCapturedChildHooks(config: ChildRuntimeConfig) {
+export type ChildCaptureRecord =
+	| { kind: "diagnostic"; value?: ChildToolDiagnostic }
+	| { kind: "acknowledgements"; value: string[] }
+	| { kind: "drain-held"; value: boolean };
+
+/**
+ * Launch-owned bookkeeping, paired with the same private hook certificate (no callback registration API).
+ * Workbench: `deliver` mirrors each captured record to a launch owner in another process.
+ */
+export function createCapturedChildHooks(config: ChildRuntimeConfig, deliver?: (record: ChildCaptureRecord) => void) {
 	let diagnostic: ChildToolDiagnostic | undefined;
 	let acknowledgedIds: string[] | undefined;
 	let finalDrainHeld = false;
+	const receive = (record: ChildCaptureRecord) => {
+		if (record.kind === "diagnostic") diagnostic = record.value;
+		else if (record.kind === "acknowledgements") acknowledgedIds = record.value;
+		else finalDrainHeld = record.value;
+	};
+	const emit = (record: ChildCaptureRecord) => { receive(record); deliver?.(record); };
 	const capture: OwnedCapture = {
-		toolDiagnostic: (value) => { diagnostic = value; },
-		runtimeAcknowledgements: (ids) => { acknowledgedIds = ids; },
+		toolDiagnostic: (value) => emit({ kind: "diagnostic", value }),
+		runtimeAcknowledgements: (value) => emit({ kind: "acknowledgements", value }),
 	};
 	Object.assign(config, capture);
-	const hooks = childHooks(config, capture, (held) => { finalDrainHeld = held; });
+	let installedRuntime: ChildRuntimeConfig | undefined;
+	const hooks = childHooks(config, capture, (value) => emit({ kind: "drain-held", value }), (runtime) => { installedRuntime = runtime; });
 	return {
 		hooks,
+		receive,
+		hasPendingSupervisorRequest: () => installedRuntime?.hasPendingSupervisorRequest?.() === true,
 		toolDiagnostic: () => diagnostic,
 		runtimeAcknowledgedExtensions: () => acknowledgedIds ? projectRuntimeAcknowledgedExtensions(acknowledgedIds) : undefined,
 		finalDrainHeld: () => finalDrainHeld,
 	};
 }
 
-function childHooks(config: ChildRuntimeConfig, capture?: OwnedCapture, holdFinalDrain?: (held: boolean) => void): ChildHookExtension[] {
+function childHooks(config: ChildRuntimeConfig, capture?: OwnedCapture, holdFinalDrain?: (held: boolean) => void, installed?: (runtime: ChildRuntimeConfig) => void): ChildHookExtension[] {
 	const snapshot = readonlyConfig(config, capture);
 	const proof: PromptProof | undefined = snapshot === undefined ? undefined : { config, snapshot, capture };
 	const runtime = Object.create(config) as ChildRuntimeConfig;
+	installed?.(runtime);
 	const ownedState = Object.getOwnPropertyDescriptor(config, "runtimeState");
 	if (!ownedState || !("value" in ownedState) || ownedState.value == null) {
 		Object.defineProperty(runtime, "runtimeState", { configurable: true, enumerable: true, writable: true, value: createChildSafeState() });

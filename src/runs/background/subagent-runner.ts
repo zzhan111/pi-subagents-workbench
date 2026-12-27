@@ -78,7 +78,7 @@ import {
 	DEFAULT_GLOBAL_CONCURRENCY_LIMIT,
 	Semaphore,
 } from "../shared/parallel-utils.ts";
-import { applyThinkingSuffix, projectLaunchResolvedChildExtensions, resolvePiLaunchToolPlan, supervisorChannelDir } from "../shared/child-tool-plan.ts";
+import { applyThinkingSuffix, projectLaunchResolvedChildExtensions, resolveClaudeCliToolPlan, resolvePiLaunchToolPlan, supervisorChannelDir } from "../shared/child-tool-plan.ts";
 import { retainsChildCommand } from "../shared/child-commands.ts";
 import type { InheritedChildRuntime } from "../shared/child-launch.ts";
 import { buildRunnerChildLaunch } from "./runner-child-launch.ts";
@@ -152,9 +152,11 @@ import { resolveWatchdogConfig } from "../../watchdog/settings.ts";
 import type { SessionLeaseRequest } from "../shared/session-lease.ts";
 import { buildExternalCliPrompt, runExternalCli } from "../shared/external-cli-runner.ts";
 import { resolveClaudeCodeLaunch } from "../shared/claude-code-adapter.ts";
-import { resolveCodexExecLaunch } from "../shared/codex-exec-adapter.ts";
+import { CODEX_NATIVE_DEFAULT_MODEL, resolveCodexExecLaunch } from "../shared/codex-exec-adapter.ts";
+import { resolveSupervisorChannelDir } from "../../intercom/native-supervisor-channel.ts";
 import { resolveCursorAgentLaunch } from "../shared/cursor-agent-adapter.ts";
-import { resolveExternalCliRunnerStatus } from "../shared/external-cli-contract.ts";
+import { resolveDeepSeekDshLaunch } from "../../../native-host/deepseek-dsh-adapter.ts";
+import { resolveExternalCliRunnerStatus, isNativeCliAdapter, describeNativeCliSupervisor, type NativeCliAdapter } from "../shared/external-cli-contract.ts";
 import { formatHerdrMachineHint, prepareHerdrMachineExternalCliRun } from "../shared/herdr-machine.ts";
 import { editsLocalDisk } from "../shared/rex-machine.ts";
 import { HerdrExternalNeedsAttentionError, createHerdrExternalAdapter, prepareInternalHerdrExternalAdapter, type HerdrExternalAdapterId, type HerdrExternalResult } from "../shared/herdr-external-adapters.ts";
@@ -196,9 +198,9 @@ export interface SubagentRunConfig extends SubagentWorktreeSetupSettings {
 	completionOwnerId?: string;
 	completionOwnerProcess?: RecordedPid;
 	piPackageRoot?: string;
-	/** Test seam: module the runner imports its `ChildSessionFactory` from. */
+	/** Tests can replace the session factory without changing production session loading. */
 	childSessionFactoryModule?: string;
-	/** The launching executor's own child runtime when it was itself an in-process child. */
+	/** Nested launches must inherit the launching executor's runtime rather than a newly created child's runtime. */
 	inheritedChildRuntime?: InheritedChildRuntime;
 	/** The launching session's project trust; undefined keeps Pi's default for hosts without trust. */
 	projectTrusted?: boolean;
@@ -219,13 +221,11 @@ export interface SubagentRunConfig extends SubagentWorktreeSetupSettings {
 	deadlineAt?: number;
 	/** Resolved configured hard per-tool-call timeout (ms); fast tools still have a default when undefined. */
 	toolTimeoutMs?: number;
-	/** Steer the running steps to checkpoint and stop this many ms before `deadlineAt`; absent = no checkpoint steer. */
 	checkpointBeforeDeadlineMs?: number;
 	toolBudget?: ResolvedToolBudget;
 	usageBudget?: UsageBudgetConfig;
 	revivalLease?: SessionLeaseRequest;
 	revivalLeaseToken?: string;
-	/** Global cap on simultaneously-running subagent tasks within this run. */
 	globalConcurrencyLimit?: number;
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
 	runFanoutBudget?: RunFanoutBudgetDescriptor;
@@ -244,7 +244,6 @@ export interface SubagentRunConfig extends SubagentWorktreeSetupSettings {
 
 interface StepResult {
 	agent: string;
-	/** Human-readable display name for the child session, when derived at launch. */
 	sessionName?: string;
 	context?: "fresh" | "fork";
 	capabilityCeiling?: ResolvedSubagentCapabilityCeiling;
@@ -360,7 +359,7 @@ function eventLogState(filePath: string): AsyncEventLogState {
 		bytes = fs.statSync(filePath).size;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-			// Diagnostic event accounting is best-effort; writes below are also safe.
+			// Failure to stat the diagnostic log must not fail execution.
 		}
 	}
 	state = { bytes, diagnosticsTruncated: false };
@@ -684,9 +683,7 @@ interface SingleStepContext {
 	registerInterrupt?: (interrupt: (() => void) | undefined) => void;
 	registerTimeout?: (interrupt: (() => void) | undefined) => void;
 	registerStop?: (stop: (() => void) | undefined) => void;
-	/** Receives the live child's steer handler while its session runs. */
 	registerSteer?: (steer: StepSteerHandler | undefined) => void;
-	/** Reports a live child's later steer consumption or unconsumed settlement. */
 	onSteerOutcome?: (request: SteerRequest, delivery: SteerDelivery) => void;
 	timeoutSignal?: AbortSignal;
 	stopSignal?: AbortSignal;
@@ -708,12 +705,11 @@ interface SingleStepContext {
 	skipAcceptance?: () => boolean;
 	/** Authoritative owner decision after event delivery; undefined includes incomplete run-wide usage. */
 	usageBudgetExhausted?: () => boolean | undefined;
-	/** Existing run-owned budget configuration; cost allowance is not settled by the live token ledger. */
+	/** The live token ledger cannot determine the remaining cost allowance. */
 	usageBudget?: UsageBudgetConfig;
 	orcaProgressTab?: OrcaProgressTab;
 }
 
-/** Machine runs: a one-line hint for predictable remote failures, and a note that writer changes live on the machine. */
 function decorateHerdrMachineResult<T extends { output: string; exitCode: number | null; error?: string; externalProcess: { stderrPath: string } }>(result: T, machine: HerdrMachineReference, adapter: string | undefined): T {
 	let stderrTail = "";
 	try {
@@ -815,7 +811,13 @@ export async function runSingleStepInner(
 	let task = step.task.replace(placeholderRegex, () => ctx.previousOutput);
 	if (ctx.outputs) task = resolveOutputReferences(task, ctx.outputs);
 	let resolvedTaskToolPlan: ReturnType<typeof resolvePiLaunchToolPlan> | undefined;
-	if (!step.runner) {
+	let nativeResolvedModelId: string | undefined;
+	// Explicit `{ type: "pi" }` is the default Pi path (same as omitting runner); include it in
+	// routing admission so a declared Pi runner cannot skip model → harness rewrite.
+	const openForNativeRouting = !step.runner || step.runner.type === "pi";
+	// Validate the implementation tool contract before native routing rewrites the runner,
+	// so routed children still honor capability ceilings and mutation-tool requirements.
+	if (openForNativeRouting) {
 		resolvedTaskToolPlan = resolvePiLaunchToolPlan(omitUndefinedProperties({
 			tools: step.tools,
 			excludeTools: step.excludeTools,
@@ -834,6 +836,45 @@ export async function runSingleStepInner(
 			agentName: step.agent,
 			permissionRules: step.permissionRules,
 		}));
+	}
+	if (openForNativeRouting && step.model) {
+		const nativeBridge = process.env.PI_NATIVE_WORKBENCH_DIR && process.env.PI_SUBAGENT_LOCAL_BACKEND_MODULE
+			? await import("../../../native-host/cli-launch.ts")
+			: undefined;
+		const { nativeHarnessRoute, nativeHarnessAdapter, nativeHarnessAccess } = await import("../../../native-host/model-routes.ts");
+		const baseModel = splitKnownThinkingSuffix(step.model).baseModel;
+		const route = nativeHarnessRoute(baseModel);
+		// Outside Workbench only official Anthropic children change harness: Pi holds no
+		// Anthropic credential of its own, while the Claude Code CLI owns that login.
+		if (nativeBridge?.nativeCliBackendEnabled() || route.harness === "claude-cli") {
+			// Access must follow the same intersected plan as the Pi path. Fail closed to
+			// read-only when the plan is unavailable rather than widening an inherited ceiling.
+			const access = !resolvedTaskToolPlan
+				? "read-only" as const
+				: nativeHarnessAccess(
+					resolvedTaskToolPlan.explicitToolAllowlist ? resolvedTaskToolPlan.effectiveToolAllowlist : undefined,
+					{
+						excludeTools: resolvedTaskToolPlan.excludeTools,
+						capabilityCeiling: resolvedTaskToolPlan.capabilityCeiling,
+					},
+				);
+			const adapter = nativeHarnessAdapter(route, access);
+			if (adapter) {
+				const slash = baseModel.indexOf("/");
+				nativeResolvedModelId = slash >= 0 ? baseModel.slice(slash + 1) : baseModel;
+				step.runner = {
+					type: "external-cli",
+					adapter,
+					command: adapter.startsWith("cursor")
+						? "cursor-agent"
+						: adapter.startsWith("deepseek")
+							? "dsh"
+							: adapter.startsWith("claude")
+								? "claude"
+								: "codex",
+				};
+			}
+		}
 	}
 	// Derive from the pre-acceptance task so internal acceptance/recovery
 	// instructions never leak into the display name.
@@ -964,14 +1005,78 @@ export async function runSingleStepInner(
 				if (retain) await session.retain(); else await session.dispose();
 			}
 		}
-		const adapterLaunch = step.runner.adapter === "codex-exec" || step.runner.adapter === "codex-exec-writer"
-			? resolveCodexExecLaunch({ adapter: step.runner.adapter, command: step.runner.command, asyncDir: path.dirname(ctx.outputFile), stepIndex: ctx.flatIndex })
+		const candidateBridge = !step.machine && isNativeCliAdapter(step.runner.adapter) && process.env.PI_NATIVE_WORKBENCH_DIR && process.env.PI_SUBAGENT_LOCAL_BACKEND_MODULE
+			? await import("../../../native-host/cli-launch.ts") : undefined;
+		const nativeBridge = candidateBridge?.nativeCliBackendEnabled() ? candidateBridge : undefined;
+		const resolvedModelId = nativeResolvedModelId ?? (step.model ? (() => {
+			const baseModel = splitKnownThinkingSuffix(step.model).baseModel;
+			const slash = baseModel.indexOf("/");
+			return slash >= 0 ? baseModel.slice(slash + 1) : baseModel;
+		})() : undefined);
+		let modelPassthrough = nativeBridge || nativeResolvedModelId !== undefined ? resolvedModelId : undefined;
+		// A declared codex profile carries no model of its own. Keep the pin it always had instead of
+		// silently letting the CLI pick. Model routing that supplied an empty/unusable id must fail
+		// closed — never invent a substitute for a routed child.
+		if (
+			nativeBridge
+			&& (step.runner.adapter === "codex-exec" || step.runner.adapter === "codex-exec-writer")
+			&& !modelPassthrough?.trim()
+		) {
+			if (nativeResolvedModelId !== undefined) {
+				const error = "Model-routed Codex child resolved an empty model id; refusing to invent a substitute.";
+				return {
+					agent: step.agent,
+					context: step.context,
+					output: error,
+					outputState: "present" as const,
+					exitCode: 1,
+					error,
+					runner: resolveExternalCliRunnerStatus(step.runner),
+					execution: { status: "failed" as const, success: false, exitCode: 1 },
+				};
+			}
+			modelPassthrough = CODEX_NATIVE_DEFAULT_MODEL;
+		}
+		const routedClaudePlan = step.runner.adapter === "claude-code" || step.runner.adapter === "claude-code-writer"
+			? (resolvedTaskToolPlan
+				? resolveClaudeCliToolPlan(resolvedTaskToolPlan)
+				: undefined)
+			: undefined;
+		// Only the native bridge binds a supervisor channel; without it contact_supervisor has no server.
+		const claudeToolPlan = routedClaudePlan && !nativeBridge
+			? { tools: routedClaudePlan.tools.filter((tool) => tool !== "contact_supervisor"), requiredTools: routedClaudePlan.requiredTools }
+			: routedClaudePlan;
+		let adapterLaunch = step.runner.adapter === "codex-exec" || step.runner.adapter === "codex-exec-writer"
+			? resolveCodexExecLaunch({ adapter: step.runner.adapter, command: step.runner.command, asyncDir: path.dirname(ctx.outputFile), stepIndex: ctx.flatIndex, ...(modelPassthrough ? { model: modelPassthrough } : {}) })
 			: step.runner.adapter === "claude-code" || step.runner.adapter === "claude-code-writer"
-				? resolveClaudeCodeLaunch({ adapter: step.runner.adapter, command: step.runner.command, overrideArgs: step.claudeCodeOverrideArgs })
+				? resolveClaudeCodeLaunch({ adapter: step.runner.adapter, command: step.runner.command, overrideArgs: step.claudeCodeOverrideArgs, ...(modelPassthrough ? { model: modelPassthrough } : {}), ...(claudeToolPlan ? { toolPlan: claudeToolPlan } : {}) })
 				: step.runner.adapter === "cursor-agent" || step.runner.adapter === "cursor-agent-writer"
-					? resolveCursorAgentLaunch({ adapter: step.runner.adapter, command: step.runner.command, cwd: externalCwd, asyncDir: path.dirname(ctx.outputFile), stepIndex: ctx.flatIndex })
+					? resolveCursorAgentLaunch({ adapter: step.runner.adapter, command: step.runner.command, cwd: externalCwd, asyncDir: path.dirname(ctx.outputFile), stepIndex: ctx.flatIndex, ...(modelPassthrough ? { model: modelPassthrough } : {}) })
+					: step.runner.adapter === "deepseek-dsh" || step.runner.adapter === "deepseek-dsh-writer"
+						? resolveDeepSeekDshLaunch({ adapter: step.runner.adapter, command: step.runner.command, cwd: externalCwd, asyncDir: path.dirname(ctx.outputFile), stepIndex: ctx.flatIndex, model: modelPassthrough ?? (() => { throw new Error("DeepSeek dsh launch requires an exact model id; refusing before pane allocation."); })() })
 				: undefined;
-		const runner = resolveExternalCliRunnerStatus({ ...step.runner, ...(adapterLaunch ? { args: adapterLaunch.args } : {}), ...(step.machine ? { machine: step.machine } : {}) });
+		let boundNative: ReturnType<NonNullable<typeof nativeBridge>["bindNativeCliSupervisor"]> | undefined;
+		const asyncRoot = path.dirname(ctx.outputFile);
+		const removeRunOwnedExternalDirs = () => {
+			// Bind failures clean their exact supervisor directory themselves. Never scan by
+			// prefix — a pre-existing peer directory with the same prefix must stay untouched.
+			for (const directory of adapterLaunch?.temporaryDirectories ?? []) {
+				try { fs.rmSync(directory, { recursive: true, force: true }); }
+				catch { /* best-effort cleanup of adapter temp dirs */ }
+			}
+		};
+		try {
+			boundNative = nativeBridge && adapterLaunch && isNativeCliAdapter(step.runner.adapter) ? nativeBridge.bindNativeCliSupervisor(step.runner.adapter, adapterLaunch, {
+				channelDir: resolveSupervisorChannelDir(ctx.id, step.agent, ctx.flatIndex), runId: ctx.id, agent: step.agent, childIndex: ctx.flatIndex, orchestratorSessionId: step.parentSessionId ?? "", model: resolvedModelId ?? "default",
+			}, asyncRoot, step.runner.capabilities, externalCwd) : undefined;
+		} catch (cause) {
+			removeRunOwnedExternalDirs();
+			const error = `Native CLI admission failed: ${cause instanceof Error ? cause.message : String(cause)}`;
+			return { agent: step.agent, context: step.context, output: error, outputState: "present", exitCode: 1, error, runner: resolveExternalCliRunnerStatus(step.runner), execution: { status: "failed", success: false, exitCode: 1 } };
+		}
+		adapterLaunch = boundNative ?? adapterLaunch;
+		const baseRunner = resolveExternalCliRunnerStatus({ ...step.runner, ...(adapterLaunch ? { args: adapterLaunch.args } : {}), ...(step.machine ? { machine: step.machine } : {}) });
+		const runner = boundNative?.supervisorBinding ? describeNativeCliSupervisor(baseRunner, boundNative.supervisorBinding) : baseRunner;
 		const outputSnapshot = captureSingleOutputSnapshot(step.outputPath);
 		const onExternalOutput = (chunk: Buffer): void => {
 			if (chunk.length > 0) ctx.onExternalStreamActivity?.();
@@ -999,7 +1104,9 @@ export async function runSingleStepInner(
 			onStderr: onExternalOutput,
 		});
 		const preparedExternal = prepareHerdrMachineExternalCliRun(externalInput, step.machine ? { machine: step.machine, ...(step.machineEnv ? { env: step.machineEnv } : {}) } : undefined, { localCwd: ctx.cwd });
-		const ran = await runExternalCli(preparedExternal.input);
+		const ran = boundNative
+			? await (await import("../../../native-host/cli-runner.ts")).runNativeCli(preparedExternal.input, step.runner.adapter as NativeCliAdapter, { runId: ctx.id, agent: step.agent, childIndex: ctx.flatIndex, supervisorOwnerPath: boundNative.ownerPath, ...(resolvedModelId ? { model: resolvedModelId } : {}) })
+			: await runExternalCli(preparedExternal.input);
 		const externalProcess = preparedExternal.decorateProcess(ran.externalProcess);
 		const external = step.machine ? decorateHerdrMachineResult(ran, step.machine, step.runner.adapter) : ran;
 		const settled = settleExternalOutput(external, outputSnapshot, { runner, externalProcess });
@@ -1140,7 +1247,7 @@ export async function runSingleStepInner(
 			watchdogStatus: (event) => watchdogSink?.(event),
 		});
 		if (effectiveStructuredOutput && launch.config.structuredOutput) {
-			// The runner reads the value back from the runtime's files after the run.
+			// Structured output must remain available to the runner after child-runtime shutdown.
 			launch.config.structuredOutput.capture = createStructuredOutputFileCapture(effectiveStructuredOutput);
 		}
 		const { capabilityAudit: attemptCapabilityAudit } = launch;
@@ -1804,8 +1911,7 @@ function missingRequiredOutputAfterUsefulMutation(result: SingleStepResult): boo
 
 function partialExecutionWithUsefulMutation(result: SingleStepResult): boolean {
 	if (result.execution?.status !== "partial") return false;
-	// Pane-native external results are deliberately partial from bounded terminal
-	// evidence alone; Pi mutation-based partials retain their existing behavior.
+	// Bounded remote-terminal evidence is insufficient to prove completion, so remote partial results do not require local mutation evidence.
 	if (result.runner?.type === "external-cli" && result.runner.machine) return true;
 	const fileMutation = result.effects?.fileMutation;
 	return fileMutation?.attempted === true || Boolean(fileMutation?.evidence?.changedFiles.length);
@@ -1904,7 +2010,7 @@ export async function runSubagent(
 	const activeChildTimeouts = new Map<number, () => void>();
 	const activeChildStops = new Map<number, () => void>();
 	const activeChildSteers = new Map<number, StepSteerHandler>();
-	/** Steers routed to a running step before its session was created. */
+	/** A step can become running before its session installs the steer handler. */
 	const queuedStepSteers = new Map<number, SteerRequest[]>();
 	const childStopRequests = new Map<number, { childId: string; requestedAt: number }>();
 	const pendingStepSteers: SteerRequest[] = [];
@@ -3034,7 +3140,6 @@ export async function runSubagent(
 		statusPayload.lastUpdate = now;
 		writeStatusPayload();
 	};
-	/** Hand a routed steer to the step's live session, or hold it until the session exists. */
 	const steerLiveChild = (index: number, request: SteerRequest): void => {
 		const steer = activeChildSteers.get(index);
 		if (!steer) {
@@ -3447,7 +3552,7 @@ export async function runSubagent(
 			diagnostic: `Worktree setup settlement unknown: ${progress.unknown}; manual reconciliation required; ${parallelHandoffPath(asyncDir)}`,
 		};
 		statusPayload.processTerminal = proof;
-		// Publish the sticky proof independently of in-process child writer counts.
+		// An unverified setup process tree must remain visible even when no in-process child writers remain.
 		writeAtomicJson(processTerminalPath(asyncDir), proof);
 	};
 	const finalizeWorktree = async (setup: WorktreeSetup, stepIndex: number, flatStartIndex: number, action: () => void, deadlineAt?: number): Promise<void> => {
@@ -3583,9 +3688,8 @@ export async function runSubagent(
 		timeoutActiveChildren();
 	};
 	process.on(ASYNC_INTERRUPT_SIGNAL, interruptRunner);
-	// Portable control inbox: the parent drops control request files here when
-	// it cannot deliver OS signals (e.g. ENOSYS on Windows) or when steering a
-	// live child. Interrupts still route into the same graceful interruptRunner().
+	// Control must work without OS signal delivery and retain the same graceful interrupt
+	// semantics.
 	const disposeControlInbox = watchAsyncControlInbox(asyncDir, {
 		onInterrupt: interruptRunner,
 		onTimeout: timeoutRunner,
@@ -5195,7 +5299,6 @@ export async function runSubagent(
 	}), (filePath, content) => runPersistence.write(filePath, { content }, (_path, payload) => {
 		fs.writeFileSync(_path, (payload as { content: string }).content, "utf-8");
 	}));
-	// Preserve normal-success disposal ordering, then drain remaining persistence retries.
 	await disposeChildSessions();
 	// Keep retrying locks while work is live, but don't hold a finished runner open indefinitely.
 	statusLockDrainDeadline = performance.now() + STATUS_LOCK_DRAIN_WINDOW_MS;
@@ -5205,7 +5308,7 @@ export async function runSubagent(
 	runPersistence.dispose();
 	indexPersistence.dispose();
 	if (config.runnerProcessInstanceId) {
-		// Children run inside this process, so no step has writer processes to prove terminal.
+		// Pi SDK child sessions share the runner process; this candidate does not enumerate external CLI processes.
 		const writers: Record<string, PiWriterProcessInstanceExit[]> = {};
 		const expectedWriters: Record<string, number> = {};
 		for (const index of results.keys()) {

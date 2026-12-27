@@ -23,6 +23,7 @@ import { parseAcceptanceReport } from "./acceptance.ts";
 import { getAgentDir, PI_CODING_AGENT_PACKAGE_ROOT_ENV } from "../../shared/utils.ts";
 import { resolvePackageSubpath } from "../background/runner-aliases.ts";
 import { PI_CODING_AGENT_PACKAGE, resolveHostPiPackageRoot } from "./pi-spawn.ts";
+import { createLocalBackendChildSessionFactory } from "./local-child-backend.ts";
 import type { ChildRuntimeConfig } from "./child-runtime-config.ts";
 import { createRequiredChildExtensionIdentity, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
 import type { PlacementMachineReference, HerdrRemoteGitStatus } from "../../shared/types.ts";
@@ -138,6 +139,8 @@ export interface ChildSession {
 	dispose(): Promise<void>;
 	/** Final settlement check for commands owned by this child; unfinished commands are cancelled and reject completion. */
 	finishCommands?(): Promise<void>;
+	/** Close input admission and await the authoritative session's accepted work. */
+	settle?(): Promise<void>;
 	/** True while Pi still has steering or follow-up input that has not started a turn. */
 	hasQueuedMessages?(): boolean;
 	readonly messages: readonly AgentMessage[];
@@ -187,6 +190,11 @@ export interface DefaultChildSessionFactoryOptions {
 	loadPiCodingAgent?: () => Promise<PiCodingAgentModule>;
 	/** Upper bound on a disposed child's `session_shutdown` handlers before the session is dropped anyway. */
 	shutdownTimeoutMs?: number;
+	/** A terminal host binds this same SDK session instead of the default print binding. */
+	sessionHost?: {
+		extensionFactories?: ChildHookExtension[];
+		bind(session: Awaited<ReturnType<PiCodingAgentModule["createAgentSession"]>>["session"], services: import("@earendil-works/pi-coding-agent").AgentSessionServices): Promise<{ stop(): void; closeInput(): Promise<void> | void }>;
+	};
 }
 
 type ModelRuntimeInstance = Awaited<ReturnType<PiCodingAgentModule["ModelRuntime"]["create"]>>;
@@ -600,16 +608,20 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				extensionFactories: [...launch.hooks, ...(commands ? [{ name: "pi-subagents:commands", factory: (api: ExtensionAPI) => {
 					api.registerTool(commands.wrap(pi.createBashTool(launch.cwd, { commandPrefix: settingsManager.getShellCommandPrefix(), shellPath: settingsManager.getShellPath() }) as ToolDefinition));
 					api.registerTool(commands.tool());
-				} }] : []), ...codemode, ...(builtinMcp ? [builtinMcp] : [])],
+				} }] : []), ...codemode, ...(builtinMcp ? [builtinMcp] : []), ...(options.sessionHost?.extensionFactories ?? [])],
 				extensionsOverride: (result) => orderChildPromptHooks(prioritizeChildCommandRuntime(result)),
 				...(launch.systemPrompt !== undefined ? { systemPrompt: launch.systemPrompt } : {}),
 				// An empty list stops Pi from filling the slot with the operator's APPEND_SYSTEM.md (#2960).
 				appendSystemPrompt: launch.appendSystemPrompt !== undefined ? [launch.appendSystemPrompt] : [],
 			});
+			// Workbench: an interactive session host binds the child to a native pane instead of print mode.
+			let hostBinding: { stop(): void; closeInput(): Promise<void> | void } | undefined;
+			let unsubscribeHostErrors: (() => void) | undefined;
 			// pi's own hosts emit `session_shutdown` before disposing a session so the
 			// extensions loaded into it (ambient extensions included) release their
 			// watchers, servers, and timers. Do the same, then dispose.
 			const shutdownSession = async (session: Awaited<ReturnType<PiCodingAgentModule["createAgentSession"]>>["session"]): Promise<void> => {
+				await hostBinding?.closeInput();
 				try {
 					await commands?.shutdown();
 					const runner = session.extensionRunner;
@@ -623,7 +635,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				} catch (error) {
 					launch.onExtensionError?.({ extensionPath: "<session>", event: "session_shutdown", error });
 				} finally {
-					disposeChildSession(session);
+					try { hostBinding?.stop(); } finally { unsubscribeHostErrors?.(); disposeChildSession(session); }
 				}
 			};
 			let inheritedProviders = new Set<string>();
@@ -691,15 +703,19 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 					assertChildThinkingApplied({ requested: resolvedModel?.thinkingLevel, session });
 					if (launch.runtime.fast === true) installChildFastMode(session, modelRuntime);
 					else if (launch.runtime.fast === false) installChildFastOptOut(session);
-					await session.bindExtensions({
-						mode: "print",
-						onError: (error) => {
-							// Pi's unconnected-MCP-server report means the server's tools are outside this child's tool contract, which the child can run without.
-							if (binding && error.event !== "register_mcp_server" && isRequiredSource(error.extensionPath)) requiredStartupErrors.push(`${error.extensionPath} (${error.event}): ${error.error}`);
-							launch.onExtensionError?.({ extensionPath: error.extensionPath, event: error.event, error: error.error });
-						},
-					});
+					const onBindError = (error: { extensionPath: string; event: string; error: string }) => {
+						// Pi's unconnected-MCP-server report means the server's tools are outside this child's tool contract, which the child can run without.
+						if (binding && error.event !== "register_mcp_server" && isRequiredSource(error.extensionPath)) requiredStartupErrors.push(`${error.extensionPath} (${error.event}): ${error.error}`);
+						launch.onExtensionError?.({ extensionPath: error.extensionPath, event: error.event, error: error.error });
+					};
+					if (options.sessionHost) {
+						unsubscribeHostErrors = session.extensionRunner.onError(onBindError);
+						hostBinding = await options.sessionHost.bind(session, { cwd: launch.cwd, agentDir, modelRuntime, settingsManager, resourceLoader: loader, diagnostics: [] });
+					} else {
+						await session.bindExtensions({ mode: "print", onError: onBindError });
+					}
 				} catch (error) {
+					unsubscribeHostErrors?.();
 					disposeChildSession(session);
 					throw error;
 				} finally {
@@ -768,7 +784,12 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				steer: async (text) => { assertAcceptsGuidance(); await session.steer(text); },
 				followUp: async (text) => { assertAcceptsGuidance(); await session.followUp(text); },
 				abort: () => session.abort(),
-				hasQueuedMessages: () => session.agent?.hasQueuedMessages?.() === true,
+				...(options.sessionHost ? { async settle() {
+					await hostBinding?.closeInput();
+					await session.waitForIdle();
+					if (session.pendingMessageCount > 0 || session.isStreaming) throw new Error("Child still has accepted input at settlement.");
+				} } : {}),
+				hasQueuedMessages: () => session.pendingMessageCount > 0 || session.agent?.hasQueuedMessages?.() === true,
 				dispose: () => {
 					if (!pending) {
 						live.delete(child);
@@ -803,11 +824,13 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 }
 
 let activeFactory: ChildSessionFactory | undefined;
+// ponytail: one opt-in rotation per runtime; keep the old generation until parent shutdown.
+const retiredFactories = new Set<ChildSessionFactory>();
 let activeFactoryModule: string | undefined;
 
 /** The process-wide factory foreground runs use unless a run passes its own. */
 export function childSessionFactory(): ChildSessionFactory {
-	activeFactory ??= createLazyPlacementFactory(createDefaultChildSessionFactory());
+	activeFactory ??= createPlacementChildSessionFactory();
 	return activeFactory;
 }
 
@@ -823,7 +846,7 @@ function createLazyPlacementFactory(local: ChildSessionFactory): ChildSessionFac
 
 /** Default factory including pane-native placement; detached runners use the same boundary. */
 export function createPlacementChildSessionFactory(options: DefaultChildSessionFactoryOptions = {}): ChildSessionFactory {
-	return createLazyPlacementFactory(createDefaultChildSessionFactory(options));
+	return createLocalBackendChildSessionFactory(createLazyPlacementFactory(createDefaultChildSessionFactory(options)));
 }
 
 /**
@@ -847,6 +870,26 @@ export function setChildSessionFactoryModule(modulePath: string | undefined): vo
 	activeFactoryModule = modulePath;
 }
 
+/** Workbench: new invocations select the new backend; admitted work keeps its original factory. */
+export function rotateChildSessionFactory(): void {
+	if (activeFactory) retiredFactories.add(activeFactory);
+	activeFactory = undefined;
+}
+
+/** Workbench: abort and dispose every generation (tests and a full reset); retain failed ownership. */
+export async function disposeChildSessions(): Promise<void> {
+	const factories = new Set(retiredFactories);
+	if (activeFactory) factories.add(activeFactory);
+	await Promise.all([...factories].map(async (factory) => {
+		await factory.dispose();
+		retiredFactories.delete(factory);
+		if (activeFactory === factory) activeFactory = undefined;
+	}));
+}
+
+/** Dispose this parent's children in every factory generation, the retired ones included. */
 export async function disposeChildSessionsForParent(parentSessionFile: string | undefined): Promise<void> {
-	await activeFactory?.disposeForParent(parentSessionFile);
+	const factories = new Set(retiredFactories);
+	if (activeFactory) factories.add(activeFactory);
+	await Promise.all([...factories].map((factory) => factory.disposeForParent(parentSessionFile)));
 }

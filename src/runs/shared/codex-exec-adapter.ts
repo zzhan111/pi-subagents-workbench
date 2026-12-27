@@ -1,10 +1,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { parseExternalCliJsonlEvent, type ExternalCliParser, type ExternalCliParserProgress, type ExternalCliParserTerminal } from "./external-cli-runner.ts";
+import { classifyTrailingExternalCliEvent, parseExternalCliJsonlEvent, type ExternalCliParser, type ExternalCliParserProgress, type ExternalCliParserTerminal } from "./external-cli-runner.ts";
 import type { ExternalCliPreflightSpec } from "./external-cli-preflight.ts";
 
 const MAX_FINAL_MESSAGE_BYTES = 1024 * 1024;
 const MAX_EVENT_TYPE_LENGTH = 128;
+
+/** The model the declared codex-exec profiles were pinned to before model routing existed. */
+export const CODEX_NATIVE_DEFAULT_MODEL = "gpt-6.1-sol";
 
 export const CODEX_EXEC_ADAPTER_ID = "codex-exec" as const;
 export const CODEX_EXEC_WRITER_ADAPTER_ID = "codex-exec-writer" as const;
@@ -42,7 +45,16 @@ export function createCodexExecJsonlParser(finalMessagePath: string): ExternalCl
 	return {
 		parseLine(line): ExternalCliParserProgress {
 			const event = parseExternalCliJsonlEvent(line, "Codex exec", MAX_EVENT_TYPE_LENGTH);
-			if (terminal) throw new Error("Codex exec emitted an event after its terminal state.");
+			// Real CLIs can emit trailing lifecycle events after the terminal one; only those are
+			// ignored. A trailing error or failed terminal must still fail the run.
+			if (terminal) {
+				eventCount += 1;
+				const trailing = classifyTrailingExternalCliEvent(event);
+				if (trailing === "failure") {
+					terminal = { state: "failed", error: eventError(event, "Codex exec reported a trailing failure event.") };
+				}
+				return { phase: terminal.state, eventCount };
+			}
 			eventCount += 1;
 			if (event.type === "turn.completed") terminal = { state: "completed" };
 			else if (event.type === "turn.failed") terminal = { state: "failed", error: eventError(event, "Codex exec reported turn.failed.") };
@@ -78,6 +90,8 @@ export function resolveCodexExecLaunch(input: {
 	command: string;
 	asyncDir: string;
 	stepIndex: number;
+	/** The caller owns model selection; silently substituting a model would break the launch contract. */
+	model?: string;
 	/** Test-only executable prefix for a fake Codex process. */
 	commandPrefixArgs?: readonly string[];
 }): {
@@ -106,6 +120,7 @@ export function resolveCodexExecLaunch(input: {
 		"-s", writer ? "workspace-write" : "read-only",
 		"-c", 'approval_policy="never"',
 		"--output-last-message", finalMessagePath,
+		...(input.model ? ["-m", input.model] : []),
 		"-",
 	];
 	return {

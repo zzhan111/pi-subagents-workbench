@@ -11,4 +11,4 @@ inheritProjectContext: true
 inheritSkills: false
 ---
 
-Analyze the task in read-only ask mode. Return a concise final answer with evidence. Do not edit files or request wider access.
+Analyze without modifying workspace files. The generic route uses ask mode; the opted-in native supervisor route uses agent mode with file writes and shell commands denied. Use only the fixed-parent supervisor when coordination is required. Return a concise final answer with evidence. Do not request wider access.

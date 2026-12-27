@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { Type } from "typebox";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import { AgentSession, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
+import { AgentSession, VERSION, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Box, Container, Key, matchesKey, Spacer, Text, type Component } from "@earendil-works/pi-tui";
 import { clearAgentDiscoveryCache, discoverAgentSnapshot, discoverAgents, discoverAgentsAll, resolveAgentName, type AgentConfig, type AgentScope } from "../agents/agents.ts";
 import { resolveExecutionAgentScope } from "../agents/agent-scope.ts";
 import { resolveGlobalNpmRoot } from "../agents/global-npm-root.ts";
@@ -58,7 +59,16 @@ import registerSubagentNotify from "../runs/background/notify.ts";
 import { createParentWake } from "../shared/parent-wake.ts";
 import { handleSubagentSteeringNotice, type SubagentSteeringMessageDetails } from "./steering-notices.ts";
 import { SUBAGENT_CHILD_ENV, SUBAGENT_PARENT_SESSION_ENV } from "../runs/shared/child-runtime-config.ts";
-import { disposeChildSessionsForParent } from "../runs/shared/child-session.ts";
+import { disposeChildSessionsForParent, rotateChildSessionFactory } from "../runs/shared/child-session.ts";
+import { createNativeWorkbench, NATIVE_WORKBENCH_DIR } from "../runs/shared/native-workbench.ts";
+import { inspectOwnedState } from "../../native-host/pane-owner.ts";
+import {
+	applyWorkbenchActivationPlan,
+	buildWorkbenchActivationPlan,
+	currentWorkbenchActivationState,
+	confirmWorkbenchActivation,
+	releaseWorkbenchActivation,
+} from "../runs/shared/workbench-activation.ts";
 import { resolveCurrentSubagentCapabilityCeiling } from "../runs/shared/capability-ceiling.ts";
 import { loadConfig, resolveAsyncByDefault, resolveConfigDefaultTimeoutMs, resolveScheduledStoreRoot } from "./config.ts";
 import { formatWorkflowPreflightSummary, normalizeWorkflowPreflight } from "../workflows/workflow-preflight.ts";
@@ -387,13 +397,21 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		: undefined;
 	let goalTurnId = 0;
 	let releaseHostSessionLiveness = () => {};
+	const WORKBENCH_MODE_PROMPT = "WORKBENCH MODE: When all delegated results are integrated and the entire authorized root task is complete, call workbench_finish({ taskComplete: true }) before your final answer. This opens the user's Keep/Disable choice after cleanup. Do not call it for a child completion, progress update, pending result, or clarification. Do not choose for the user.";
+	let nativeWorkbench: ReturnType<typeof createNativeWorkbench> | undefined;
+	const withWorkbenchAdmission = async <T>(params: SubagentParamsLike, run: () => Promise<T>): Promise<T> => {
+		if (!nativeWorkbench || params.action) return run();
+		const release = nativeWorkbench.admit();
+		scheduledRunManager.resume();
+		try { return await run(); } finally { release(); }
+	};
 	const scheduledStoreRoot = config.scheduledRuns?.storeRoot === undefined ? undefined : resolveScheduledStoreRoot(config.scheduledRuns.storeRoot);
 	const scheduledRunManager = createScheduledRunManager({
 		config,
 		storeRoot: scheduledStoreRoot,
 		launch: async (params, ctx, signal) => {
 			await waitForAgentDiscovery();
-			return (await getExecutor()).executeScheduled(randomUUID(), params, signal, ctx);
+			return withWorkbenchAdmission(params, async () => (await getExecutor()).executeScheduled(randomUUID(), params, signal, ctx));
 		},
 		resolveCapabilityCeiling: (sessionId) => resolveCurrentSubagentCapabilityCeiling(sessionId),
 		reportWarning: (message, key) => reportSessionWarning(state, message, key),
@@ -652,7 +670,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 
 	const executeSubagentReady = async (id: string, params: SubagentParamsLike, signal: AbortSignal, onUpdate: ((result: AgentToolResult<Details>) => void) | undefined, ctx: ExtensionContext) => {
 		await waitForAgentDiscovery();
-		return (await getExecutor()).executePublic(id, params, signal, onUpdate, ctx);
+		return withWorkbenchAdmission(params, async () => (await getExecutor()).executePublic(id, params, signal, onUpdate, ctx));
 	};
 	// Names this runtime's planned auto-resumes in the process-global registry.
 	const autoResumeOwner = {};
@@ -718,7 +736,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		executeStructured: async (requestId, params, signal, ctx, onUpdate) => {
 			if (ctx.hasUI) ctx.ui.setToolsExpanded(false);
 			await waitForAgentDiscovery();
-			return (await getExecutor()).executeDelegated(requestId, params, signal, onUpdate, ctx);
+			return withWorkbenchAdmission(params, async () => (await getExecutor()).executeDelegated(requestId, params, signal, onUpdate, ctx));
 		},
 	});
 
@@ -800,6 +818,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	registerSubagentLaunchTool(pi);
 
 	pi.on("before_agent_start", async (event, ctx) => {
+		// Workbench: a structured section, so the cached system prompt is appended to, not replaced.
+		if (nativeWorkbench && process.env[SUBAGENT_CHILD_ENV] !== "1" && (event.systemPromptOptions.selectedTools ?? pi.getActiveTools()).includes("workbench_finish")) {
+			event.systemPromptOptions.sections.workbench_mode = WORKBENCH_MODE_PROMPT;
+		}
 		if (config.activeRunsPrompt !== true) return;
 		// Structured sections let Pi append a transcript delta instead of replacing the
 		// cached system prompt. Set the section on every turn it applies: Pi rebuilds the
@@ -1239,10 +1261,131 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	pi.on("session_compact", wakeAfterCompaction(true));
 	pi.on("session_compact_failed", wakeAfterCompaction(false));
 
+	const liveWorkbenchBusy = () =>
+		hasLiveSubagentWork(state) || supervisorChannel.hasPendingRequests() || scheduledRunManager.hasLiveLaunches() || scheduledRunManager.observedCompletionRunIds().size > 0;
+
+	// Only new invocations switch factories. Existing children, workflows and supervisor work drain normally.
+	let activationInFlight: Promise<void> | undefined;
+	pi.registerCommand("workbench", {
+		description: "Opt this session into the native Herdr workbench backend without reloading.",
+		async handler(_args, ctx) {
+			if (nativeWorkbench && currentWorkbenchActivationState() === "enabled") {
+				ctx.ui.notify("Native workbench is already enabled for this session.", "info");
+				return;
+			}
+			if (activationInFlight) return activationInFlight;
+			activationInFlight = (async () => {
+				const plan = await buildWorkbenchActivationPlan(undefined, { hostVersion: VERSION });
+				await applyWorkbenchActivationPlan(plan, ctx.sessionManager.getSessionId(), async () => {
+					attachNativeWorkbench(ctx);
+					confirmWorkbenchActivation(ctx.sessionManager.getSessionId());
+					rotateChildSessionFactory();
+				});
+			})();
+			try {
+				await activationInFlight;
+			} catch (error) {
+				if (currentWorkbenchActivationState() !== "enabled") {
+					nativeWorkbench = undefined;
+					const active = pi.getActiveTools();
+					if (active.includes("workbench_finish")) pi.setActiveTools(active.filter((name) => name !== "workbench_finish"));
+				}
+				ctx.ui.notify(`Native workbench did not start; the current session continues. Retry /workbench. ${error instanceof Error ? error.message : String(error)}`, "error");
+				throw error;
+			} finally {
+				activationInFlight = undefined;
+			}
+			ctx.ui.notify(ctx.isIdle()
+				? "Native workbench enabled for this session."
+				: "Native workbench enabled for this session; the current turn continues and new children use it.", "info");
+		},
+	});
+
+	const attachNativeWorkbench = (ctx: ExtensionContext) => {
+		if (process.env.PI_SUBAGENT_LOCAL_BACKEND_MODULE && !nativeWorkbench) {
+			nativeWorkbench = createNativeWorkbench(ctx.sessionManager.getSessionId(), process.env[NATIVE_WORKBENCH_DIR]);
+			process.env[NATIVE_WORKBENCH_DIR] = nativeWorkbench.directory;
+		}
+		if (nativeWorkbench && process.env[SUBAGENT_CHILD_ENV] !== "1") {
+			// Resumed sessions restore their old tool set, which predates this tool.
+			const active = pi.getActiveTools();
+			registerWorkbenchFinish();
+			if (!active.includes("workbench_finish")) pi.setActiveTools([...active, "workbench_finish"]);
+		}
+	};
+
+	let workbenchFinishRegistered = false;
+	const registerWorkbenchFinish = () => {
+		if (workbenchFinishRegistered || !process.env.PI_SUBAGENT_LOCAL_BACKEND_MODULE || process.env[SUBAGENT_CHILD_ENV] === "1") return;
+		workbenchFinishRegistered = true;
+		let finishInFlight: { controller: AbortController; promise: Promise<void> } | undefined;
+		const finishRoot = async (ctx: ExtensionContext, signal?: AbortSignal) => {
+			if (!nativeWorkbench) throw new Error("Native workbench has no root session.");
+			if (!finishInFlight) {
+				const controller = new AbortController();
+				const workbench = nativeWorkbench;
+				const deadline = Date.now() + 30 * 60 * 1000;
+				const promise = Promise.resolve().then(async () => {
+					scheduledRunManager.suspend();
+					try {
+						await workbench.finish({
+							busy: liveWorkbenchBusy,
+							inspect: signal => inspectOwnedState(workbench.directory, signal),
+							signal: controller.signal,
+							report: ({ admissions, pending, blockers }) => ctx.ui.setStatus("workbench-finish", `Finishing: ${admissions} admissions, ${pending === undefined ? "active work; native check deferred" : `${pending} pending`}, ${blockers.length} blockers. Ctrl+C to cancel`),
+							choose: (title, choices) => ctx.ui.select(title, choices, { signal: controller.signal, timeout: Math.max(1, deadline - Date.now()) }),
+						});
+					} catch (error) {
+						scheduledRunManager.resume();
+						throw error;
+					} finally {
+						ctx.ui.setStatus("workbench-finish", undefined);
+						finishInFlight = undefined;
+					}
+				});
+				finishInFlight = { controller, promise };
+			}
+			const attempt = finishInFlight;
+			const cancel = () => attempt.controller.abort();
+			if (signal?.aborted) cancel();
+			else signal?.addEventListener("abort", cancel, { once: true });
+			try { await attempt.promise; return nativeWorkbench.state(); }
+			finally { signal?.removeEventListener("abort", cancel); }
+		};
+		pi.registerCommand("workbench-finish", {
+			description: "Finish the explicit root task after owned work and native cleanup, then choose WORKBENCH MODE.",
+			async handler(_args, ctx) {
+				const controller = new AbortController();
+				const unsubscribe = ctx.ui.onTerminalInput(data => {
+					if (matchesKey(data, Key.ctrl("c")) || matchesKey(data, Key.escape)) {
+						controller.abort();
+						return { consume: true };
+					}
+				});
+				try { await finishRoot(ctx, controller.signal); }
+				finally { unsubscribe(); }
+			},
+		});
+		pi.registerTool({
+			name: "workbench_finish",
+			label: "Finish workbench task",
+			description: "Declare the entire authorized root task complete, wait for owned work and pane cleanup, then ask the user to Keep or Disable WORKBENCH MODE.",
+			exposure: "model-only",
+			promptGuidelines: ["After delegated results have been integrated and the entire authorized user task is complete, call workbench_finish before the final answer. Do not call it for each child, progress update, pending result, or request for clarification. Never infer root completion from idle or an individual child exit. The user chooses Keep or Disable; do not choose for them."],
+			parameters: Type.Object({ taskComplete: Type.Literal(true) }),
+			async execute(_id, _params, _signal, _update, ctx) {
+				const result = await finishRoot(ctx, _signal);
+				return { content: [{ type: "text", text: `Root task finished. WORKBENCH MODE: ${result.mode}.` }], details: result };
+			},
+		});
+	};
+	registerWorkbenchFinish();
+
 	pi.on("session_start", (event, ctx) => {
 		parentWake.bindSession(ctx);
 		completionNotifier.bindSession(ctx.sessionManager);
 		installRuntime(ctx);
+		attachNativeWorkbench(ctx);
 		startSessionMaintenance();
 		scheduleModulePreload();
 		const recovering = event.reason === "startup" || event.reason === "reload" || event.reason === "resume";
@@ -1270,9 +1413,11 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		rpcBridge.emitReady(ctx);
 		supervisorChannel.start();
 		supervisorChannel.activateTransport();
+		if (nativeWorkbench) confirmWorkbenchActivation(ctx.sessionManager.getSessionId());
 	});
 
 	pi.on("session_shutdown", async (event) => {
+		if (event?.reason !== "reload") releaseWorkbenchActivation();
 		// Captured first: runtimeEntry.cleanup() below clears state.parentSessionFile.
 		const parentSessionFile = state.parentSessionFile ?? undefined;
 		sessionSwitchGuard.sessionShutdown(event);

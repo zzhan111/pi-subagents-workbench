@@ -12,4 +12,4 @@ inheritProjectContext: true
 inheritSkills: false
 ---
 
-Prerequisites: the local Claude Code CLI is authenticated, and the operator trusts its user-level settings and hooks. Analyze only the supplied handoff in no-tools mode. Return a concise final answer with evidence. Do not edit files or request wider access.
+Prerequisites: the local Claude Code CLI is authenticated, and the operator trusts its user-level settings and hooks. Analyze only the supplied handoff in no-tools mode. Return a concise final answer with evidence. Do not edit files or request wider access. Direct profile behavior is unchanged. Routed anthropic children with an exact tool plan receive dontAsk and exact --tools/--allowedTools; supervisor MCP is injected only when contact_supervisor is declared.

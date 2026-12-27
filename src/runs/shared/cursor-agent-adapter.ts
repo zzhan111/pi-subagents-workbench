@@ -1,10 +1,37 @@
 import * as path from "node:path";
-import { parseExternalCliJsonlEvent, type ExternalCliParser, type ExternalCliParserProgress, type ExternalCliParserTerminal } from "./external-cli-runner.ts";
-import type { ExternalCliPreflightSpec } from "./external-cli-preflight.ts";
+import { classifyTrailingExternalCliEvent, parseExternalCliJsonlEvent, type ExternalCliParser, type ExternalCliParserProgress, type ExternalCliParserTerminal } from "./external-cli-runner.ts";
+import { probeExternalCliStdout, type ExternalCliPreflightSpec } from "./external-cli-preflight.ts";
 
 const MAX_EVENT_TYPE_LENGTH = 128;
 const MAX_ERROR_LENGTH = 4_096;
 const MAX_OVERSIZED_TOOL_CALL_BYTES = 1024 * 1024;
+
+let cachedCursorModelIds: Set<string> | undefined;
+
+export function clearCursorCliModelCacheForTests(): void {
+	cachedCursorModelIds = undefined;
+}
+
+function assertCursorCliModel(command: string, modelId: string, commandPrefixArgs?: readonly string[]): void {
+	if (!cachedCursorModelIds) {
+		let stdout: string;
+		try {
+			stdout = probeExternalCliStdout(command, [...(commandPrefixArgs ?? []), "models"], process.env, "models");
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			if (/timed out/i.test(message)) {
+				throw new Error(`Cursor CLI model probe timed out; refusing to launch without a verified model list.`);
+			}
+			throw new Error(`Cursor CLI model probe failed; refusing to launch: ${message}`, { cause: error });
+		}
+		cachedCursorModelIds = new Set(
+			stdout.split("\n").map((line) => line.trim().split(/\s+-\s+/)[0]?.trim()).filter((id): id is string => Boolean(id)),
+		);
+	}
+	if (!cachedCursorModelIds.has(modelId)) {
+		throw new Error(`Cursor CLI does not list model '${modelId}'. Pi and Cursor use different model ids; pass a Cursor CLI id from \`cursor-agent models\`.`);
+	}
+}
 
 export const CURSOR_AGENT_ADAPTER_ID = "cursor-agent" as const;
 export const CURSOR_AGENT_WRITER_ADAPTER_ID = "cursor-agent-writer" as const;
@@ -37,7 +64,16 @@ export function createCursorAgentJsonlParser(): ExternalCliParser {
 	return {
 		parseLine(line): ExternalCliParserProgress {
 			const event = parseExternalCliJsonlEvent(line, "Cursor Agent", MAX_EVENT_TYPE_LENGTH);
-			if (terminal) throw new Error("Cursor Agent emitted an event after its terminal state.");
+			// Real CLIs can emit trailing lifecycle events after the terminal one; only those are
+			// ignored. A trailing error or failed terminal must still fail the run.
+			if (terminal) {
+				eventCount += 1;
+				const trailing = classifyTrailingExternalCliEvent(event);
+				if (trailing === "failure") {
+					terminal = { state: "failed", error: terminalError(event) };
+				}
+				return { phase: terminal.state, eventCount };
+			}
 			eventCount += 1;
 			if (event.type === "error") terminal = { state: "failed", error: terminalError(event) };
 			else if (event.type === "result") {
@@ -64,6 +100,8 @@ export function resolveCursorAgentLaunch(input: {
 	cwd: string;
 	asyncDir: string;
 	stepIndex: number;
+	/** Pi and Cursor use different model namespaces; only 'default' delegates model selection to Cursor. */
+	model?: string;
 	/** Test-only executable prefix for a fake Cursor Agent process. */
 	commandPrefixArgs?: readonly string[];
 }): {
@@ -82,13 +120,18 @@ export function resolveCursorAgentLaunch(input: {
 	const promptRelative = path.relative(input.cwd, promptDirectory);
 	const promptOutsideWorkspace = promptRelative.startsWith("..") || path.isAbsolute(promptRelative);
 	const prefix = [...(input.commandPrefixArgs ?? [])];
+	// Omit --model for Pi's "default": Cursor's own default is "auto" (Pi names it Auto).
+	const injectModel = input.model !== undefined && input.model !== "default";
+	if (injectModel) assertCursorCliModel(input.command, input.model!, input.commandPrefixArgs);
 	const args = [
 		...prefix,
 		"-p",
 		"--output-format", "stream-json",
 		...(writer ? [] : ["--mode", "ask"]),
 		"--sandbox", "enabled",
+		"--trust",
 		"--workspace", input.cwd,
+		...(injectModel ? ["--model", input.model!] : []),
 		...(promptOutsideWorkspace ? ["--add-dir", promptDirectory] : []),
 		`Read the complete handoff from the private file at ${promptFilePath}. Follow it and return only the final answer.`,
 	];
@@ -104,7 +147,7 @@ export function resolveCursorAgentLaunch(input: {
 			helpArgs: [...prefix, "--help"],
 			validate(result) {
 				if (!/^\d{4}\.\d{2}\.\d{2}-[0-9a-f]+$/.test(result.version)) throw new Error(`Unsupported Cursor Agent version response: ${JSON.stringify(result.version)}.`);
-				for (const required of ["Start the Cursor Agent", "--print", "stream-json", "--sandbox <mode>", "enabled", "--workspace <path-or-name>", "--add-dir <path>", ...(writer ? ["all tools", "including write and shell"] : ["--mode <mode>", "ask:", "read-only"])]) {
+				for (const required of ["Start the Cursor Agent", "--print", "stream-json", "--sandbox <mode>", "enabled", "--workspace <path-or-name>", "--add-dir <path>", ...(writer ? ["all tools", "including write and shell"] : ["--mode <mode>", "ask:", "read-only"]), ...(injectModel ? ["--model <model>"] : [])]) {
 					if (!result.help.includes(required)) throw new Error(`Cursor Agent help does not document required option ${JSON.stringify(required)}.`);
 				}
 			},

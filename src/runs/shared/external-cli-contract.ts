@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import type {
 	ExternalCliReceiptMetadata,
 	ExternalCliCapabilityNarrowing,
@@ -6,6 +7,11 @@ import type {
 	ExternalProcessStatus,
 	HerdrMachineReference,
 } from "../../shared/types.ts";
+import {
+	CLAUDE_CODE_WRITER_TOOLS,
+	CLAUDE_EMPTY_MCP_CONFIG,
+	CLAUDE_SUPERVISOR_ALLOWED_TOOL,
+} from "./claude-code-adapter.ts";
 
 const UNSUPPORTED = {
 	steer: "The one-shot stdin adapter closes input after launch and cannot accept live steer messages.",
@@ -31,6 +37,8 @@ export const CODE_OWNED_EXTERNAL_CLI_ADAPTER_IDS = [
 	"claude-code-writer",
 	"cursor-agent",
 	"cursor-agent-writer",
+	"deepseek-dsh",
+	"deepseek-dsh-writer",
 ] as const;
 export type CodeOwnedExternalCliAdapterId = typeof CODE_OWNED_EXTERNAL_CLI_ADAPTER_IDS[number];
 
@@ -41,10 +49,103 @@ export function isCodeOwnedExternalCliAdapterId(value: unknown): value is CodeOw
 	return typeof value === "string" && CODE_OWNED_EXTERNAL_CLI_ADAPTER_ID_SET.has(value);
 }
 
+export const NATIVE_MCP_PROFILES = {
+	"codex-exec": { family: "codex", access: "read-only" },
+	"codex-exec-writer": { family: "codex", access: "workspace-write" },
+	"cursor-agent": { family: "cursor", access: "read-only" },
+	"cursor-agent-writer": { family: "cursor", access: "workspace-write" },
+	"deepseek-dsh": { family: "deepseek", access: "read-only" },
+	"deepseek-dsh-writer": { family: "deepseek", access: "workspace-write" },
+	"claude-code": { family: "claude", access: "read-only" },
+	"claude-code-writer": { family: "claude", access: "workspace-write" },
+} as const;
+export type NativeCliAdapter = keyof typeof NATIVE_MCP_PROFILES;
+export function isNativeCliAdapter(value: unknown): value is NativeCliAdapter {
+	return typeof value === "string" && Object.hasOwn(NATIVE_MCP_PROFILES, value);
+}
+
+function flagValue(args: readonly string[], flag: string): string | undefined {
+	const index = args.indexOf(flag);
+	if (index < 0 || index + 1 >= args.length) return undefined;
+	return args[index + 1];
+}
+
+/** True when Claude argv shape includes a non-empty absolute MCP config and supervisor allowlist entry. */
+export function claudeSupervisorArgsValid(args: readonly string[] | undefined): boolean {
+	if (!args?.length) return false;
+	if (!args.includes("--strict-mcp-config")) return false;
+	const mcpConfig = flagValue(args, "--mcp-config");
+	if (!mcpConfig || mcpConfig === CLAUDE_EMPTY_MCP_CONFIG || !path.isAbsolute(mcpConfig)) return false;
+	const allowed = flagValue(args, "--allowedTools");
+	if (!allowed) return false;
+	return allowed.split(",").map((part) => part.trim()).includes(CLAUDE_SUPERVISOR_ALLOWED_TOOL);
+}
+
+export function claudeSafetyFromArgs(
+	adapter: "claude-code" | "claude-code-writer",
+	args: readonly string[] | undefined,
+): ExternalCliReceiptMetadata["safety"] {
+	const profileAccess = NATIVE_MCP_PROFILES[adapter].access;
+	if (!args?.length) {
+		return adapter === "claude-code-writer"
+			? { access: "workspace-write", authentication: "existing-cli-required", permissionMode: "acceptEdits", tools: CLAUDE_CODE_WRITER_TOOLS, mcp: "empty-strict", settingSources: "user", userSettingsTrust: "required", sessionPersistence: false }
+			: { access: "read-only", authentication: "existing-cli-required", permissionMode: "plan", tools: "none", mcp: "empty-strict", settingSources: "user", userSettingsTrust: "required", sessionPersistence: false };
+	}
+	const permissionModeRaw = flagValue(args, "--permission-mode");
+	const permissionMode = permissionModeRaw === "dontAsk" || permissionModeRaw === "acceptEdits" || permissionModeRaw === "plan"
+		? permissionModeRaw
+		: adapter === "claude-code-writer" ? "acceptEdits" : "plan";
+	const toolsRaw = flagValue(args, "--tools");
+	const tools = toolsRaw === undefined || toolsRaw === ""
+		? "none" as const
+		: toolsRaw === CLAUDE_CODE_WRITER_TOOLS
+			? CLAUDE_CODE_WRITER_TOOLS
+			: toolsRaw.split(",").map((part) => part.trim()).filter(Boolean);
+	const mcp = claudeSupervisorArgsValid(args) ? "supervisor-strict" as const : "empty-strict" as const;
+	return {
+		access: profileAccess,
+		authentication: "existing-cli-required",
+		permissionMode,
+		tools,
+		mcp,
+		settingSources: "user",
+		userSettingsTrust: "required",
+		sessionPersistence: false,
+	};
+}
+
+export function describeNativeCliSupervisor(runner: ExternalCliRunnerStatus, binding: NonNullable<ExternalCliRunnerStatus["supervisorBinding"]>): ExternalCliRunnerStatus {
+	if (runner.machine || !isNativeCliAdapter(runner.adapter.id)) throw new Error("Supervisor binding requires a local code-owned native CLI adapter.");
+	const profile = NATIVE_MCP_PROFILES[runner.adapter.id];
+	if (profile.family === "claude") {
+		if (!claudeSupervisorArgsValid(runner.args)) {
+			return {
+				...runner,
+				supervisorBinding: binding,
+				safety: claudeSafetyFromArgs(runner.adapter.id, runner.args),
+				capabilities: { ...runner.capabilities, supervisor: "unsupported" },
+				unsupportedReasons: {
+					...runner.unsupportedReasons,
+					supervisor: "Claude Code native panes do not inject an MCP supervisor; contact_supervisor stays unsupported.",
+				},
+			};
+		}
+		return {
+			...runner,
+			supervisorBinding: binding,
+			safety: claudeSafetyFromArgs(runner.adapter.id, runner.args),
+			capabilities: { ...runner.capabilities, supervisor: "native-mcp" },
+			unsupportedReasons: { ...runner.unsupportedReasons, supervisor: "" },
+		};
+	}
+	return { ...runner, ...(profile.family === "cursor" ? { safety: { access: profile.access, authentication: "cursor-api-key-or-file-login" as const, mode: "supervised-agent" as const, sandbox: "enabled" as const, workspaceTrust: "explicit-per-run" as const, sessionReuse: false as const, permissions: profile.access === "read-only" ? "deny-write-and-shell" as const : "machine-policy" as const } } : {}), supervisorBinding: binding, capabilities: { ...runner.capabilities, supervisor: "native-mcp" }, unsupportedReasons: { ...runner.unsupportedReasons, supervisor: "" } };
+}
+
 const RESERVED_READ_ONLY_ADAPTERS = [
 	{ name: "claude-code", writer: "claude-code-writer", access: "file-write" },
 	{ name: "codex-exec", writer: "codex-exec-writer", access: "workspace-write" },
 	{ name: "cursor-agent", writer: "cursor-agent-writer", access: "workspace-write" },
+	{ name: "deepseek-dsh", writer: "deepseek-dsh-writer", access: "workspace-write" },
 ] as const;
 
 export function validateCodeOwnedProfileRunner(
@@ -73,6 +174,9 @@ export const EXTERNAL_CLI_ADAPTER_SAFETY = {
 	"claude-code-writer": { access: "workspace-write", authentication: "existing-cli-required", permissionMode: "acceptEdits", tools: "Read,Write,Edit,Glob,Grep", mcp: "empty-strict", settingSources: "user", userSettingsTrust: "required", sessionPersistence: false },
 	"cursor-agent": { access: "read-only", authentication: "cursor-api-key-or-existing-login", mode: "ask", sandbox: "enabled", workspaceTrust: "existing-required", sessionReuse: false },
 	"cursor-agent-writer": { access: "workspace-write", authentication: "cursor-api-key-or-existing-login", mode: "print", sandbox: "enabled", workspaceTrust: "existing-required", sessionReuse: false },
+	// Workbench: DeepSeek's dsh CLI runs with the same sandbox contract as Codex exec.
+	"deepseek-dsh": { sandbox: "read-only", approvalPolicy: "never", ephemeral: true },
+	"deepseek-dsh-writer": { access: "workspace-write", sandbox: "workspace-write", approvalPolicy: "never", ephemeral: true },
 } as const satisfies Record<CodeOwnedExternalCliAdapterId, Record<string, string | boolean>>;
 
 export function parseExternalCliCapabilityNarrowing(value: unknown, label: string): ExternalCliCapabilityNarrowing | undefined {
@@ -96,7 +200,10 @@ export function resolveExternalCliRunnerStatus(input: {
 	machine?: HerdrMachineReference;
 }): ExternalCliRunnerStatus {
 	const cursor = input.adapter === "cursor-agent" || input.adapter === "cursor-agent-writer";
-	const profileSafety = input.adapter ? EXTERNAL_CLI_ADAPTER_SAFETY[input.adapter] : undefined;
+	// A routed Claude Code child's safety follows its actual argv (exact tools, dontAsk, supervisor MCP); every other adapter keeps its code-owned profile.
+	const profileSafety = input.adapter === "claude-code" || input.adapter === "claude-code-writer"
+		? claudeSafetyFromArgs(input.adapter, input.args)
+		: input.adapter ? EXTERNAL_CLI_ADAPTER_SAFETY[input.adapter] : undefined;
 	const unsupported = cursor ? PROMPT_FILE_UNSUPPORTED : UNSUPPORTED;
 	return {
 		type: "external-cli",
@@ -153,7 +260,13 @@ export function normalizeExternalCliRunnerStatus(value: unknown): ExternalCliRun
 		};
 	}
 	const adapter = isCodeOwnedExternalCliAdapterId(adapterId) ? adapterId : undefined;
-	return resolveExternalCliRunnerStatus({ ...(adapter ? { adapter } : {}), command: input.command, ...(args ? { args } : {}), ...(promptDelivery ? { promptDelivery } : {}), ...(machine ? { machine } : {}) });
+	const runner = resolveExternalCliRunnerStatus({ ...(adapter ? { adapter } : {}), command: input.command, ...(args ? { args } : {}), ...(promptDelivery ? { promptDelivery } : {}), ...(machine ? { machine } : {}) });
+	const binding = input.supervisorBinding as ExternalCliRunnerStatus["supervisorBinding"];
+	const capabilities = input.capabilities as Partial<ExternalCliRunnerStatus["capabilities"]> | undefined;
+	if (!machine && isNativeCliAdapter(adapter) && capabilities?.supervisor === "native-mcp" && binding && typeof binding.channelDir === "string" && binding.channelDir.startsWith("/") && typeof binding.runId === "string" && binding.runId.length > 0 && typeof binding.orchestratorSessionId === "string" && binding.orchestratorSessionId.length > 0) {
+		return describeNativeCliSupervisor(runner, { channelDir: binding.channelDir, runId: binding.runId, orchestratorSessionId: binding.orchestratorSessionId });
+	}
+	return runner;
 }
 
 export function externalCliReceiptMetadata(input: {
@@ -177,7 +290,9 @@ export function externalCliReceiptMetadata(input: {
 			},
 		} : input.outputReference ? { outputArtifacts: { finalOutputPath: input.outputReference } } : {}),
 		handoff: { mode: "fresh" },
-		supervisor: { mode: "unsupported", reason: runner.unsupportedReasons.supervisor },
+		supervisor: runner.capabilities.supervisor === "native-mcp" && runner.supervisorBinding
+			? { mode: "native-mcp", ...runner.supervisorBinding }
+			: { mode: "unsupported", reason: runner.unsupportedReasons.supervisor },
 		nonResumableReason: runner.nonResumableReason,
 	};
 }

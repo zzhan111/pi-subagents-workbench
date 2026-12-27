@@ -142,6 +142,31 @@ function parseCodeOwnedSafety(value: unknown, adapter: CodeOwnedExternalCliAdapt
 	if (Object.entries(profile).some(([field, expected]) => safety[field] !== expected)) throw new Error(`${label}.safety is invalid.`);
 }
 
+function matchesCodeOwnedSafety(value: unknown, adapter: CodeOwnedExternalCliAdapterId): boolean {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const safety = value as Record<string, unknown>;
+	const profile: Record<string, string | boolean> = EXTERNAL_CLI_ADAPTER_SAFETY[adapter];
+	return Object.keys(safety).every((field) => Object.hasOwn(profile, field)) && Object.entries(profile).every(([field, expected]) => safety[field] === expected);
+}
+
+function parseRoutedClaudeSafety(value: unknown, writer: boolean, supervisorCapability: "unsupported" | "native-mcp", label: string): void {
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label}.safety is missing.`);
+	const safetyRecord = value as Record<string, unknown>;
+	const unknownSafety = Object.keys(safetyRecord).filter((field) => !["access", "authentication", "permissionMode", "tools", "mcp", "settingSources", "userSettingsTrust", "sessionPersistence"].includes(field));
+	if (unknownSafety.length > 0) throw new Error(`${label}.safety has unsupported fields: ${unknownSafety.join(", ")}.`);
+	if ((safetyRecord.access !== "read-only" && safetyRecord.access !== "workspace-write") || safetyRecord.authentication !== "existing-cli-required" || safetyRecord.settingSources !== "user" || safetyRecord.userSettingsTrust !== "required" || safetyRecord.sessionPersistence !== false) throw new Error(`${label}.safety is invalid.`);
+	if (safetyRecord.permissionMode !== "plan" && safetyRecord.permissionMode !== "acceptEdits" && safetyRecord.permissionMode !== "dontAsk") throw new Error(`${label}.safety is invalid.`);
+	if (safetyRecord.mcp !== "empty-strict" && safetyRecord.mcp !== "supervisor-strict") throw new Error(`${label}.safety is invalid.`);
+	if ((supervisorCapability === "native-mcp") !== (safetyRecord.mcp === "supervisor-strict")) throw new Error(`${label}.safety.mcp does not match supervisor mode.`);
+	const tools = safetyRecord.tools;
+	const toolsOk = tools === "none" || tools === "Read,Write,Edit,Glob,Grep" || (Array.isArray(tools) && tools.every((tool) => typeof tool === "string" && tool.trim()));
+	if (!toolsOk) throw new Error(`${label}.safety is invalid.`);
+	const toolNames = Array.isArray(tools) ? tools : tools === "none" ? [] : String(tools).split(",");
+	if (safetyRecord.access === "read-only" && toolNames.some((tool) => tool === "Write" || tool === "Edit" || tool === "Bash")) throw new Error(`${label}.safety is invalid.`);
+	if (!writer && safetyRecord.permissionMode === "plan" && tools === "none" && safetyRecord.mcp === "empty-strict" && safetyRecord.access !== "read-only") throw new Error(`${label}.safety is invalid.`);
+	if (writer && safetyRecord.permissionMode === "acceptEdits" && tools === "Read,Write,Edit,Glob,Grep" && safetyRecord.mcp === "empty-strict" && safetyRecord.access !== "workspace-write") throw new Error(`${label}.safety is invalid.`);
+}
+
 function parseExternalCliSafetySource(value: unknown, label: string): boolean {
 	if (value === undefined) return false;
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label}.safetySource must be an object.`);
@@ -164,15 +189,20 @@ function parseExternalCliReceiptMetadata(value: unknown, key: string, source: st
 	const adapterRecord = adapter as Record<string, unknown>;
 	const unknownAdapter = Object.keys(adapterRecord).filter((field) => !["id", "version", "executionMode"].includes(field));
 	if (unknownAdapter.length > 0) throw new Error(`${label}.adapter has unsupported fields: ${unknownAdapter.join(", ")}.`);
-	if ((adapterRecord.id !== "external-cli" && adapterRecord.id !== "codex-exec" && adapterRecord.id !== "codex-exec-writer" && adapterRecord.id !== "claude-code" && adapterRecord.id !== "claude-code-writer" && adapterRecord.id !== "cursor-agent" && adapterRecord.id !== "cursor-agent-writer" && adapterRecord.id !== "grok-build") || adapterRecord.version !== 1 || adapterRecord.executionMode !== (adapterRecord.id === "cursor-agent" || adapterRecord.id === "cursor-agent-writer" || adapterRecord.id === "grok-build" ? "one-shot-prompt-file" : "one-shot-stdin")) throw new Error(`${label}.adapter is invalid.`);
+	if ((adapterRecord.id !== "external-cli" && adapterRecord.id !== "codex-exec" && adapterRecord.id !== "codex-exec-writer" && adapterRecord.id !== "claude-code" && adapterRecord.id !== "claude-code-writer" && adapterRecord.id !== "cursor-agent" && adapterRecord.id !== "cursor-agent-writer" && adapterRecord.id !== "deepseek-dsh" && adapterRecord.id !== "deepseek-dsh-writer" && adapterRecord.id !== "grok-build") || adapterRecord.version !== 1 || adapterRecord.executionMode !== (adapterRecord.id === "cursor-agent" || adapterRecord.id === "cursor-agent-writer" || adapterRecord.id === "grok-build" ? "one-shot-prompt-file" : "one-shot-stdin")) throw new Error(`${label}.adapter is invalid.`);
 	const capabilities = metadata.capabilities;
 	if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) throw new Error(`${label}.capabilities must be an object.`);
 	const capabilityRecord = capabilities as Record<string, unknown>;
 	const unknownCapabilities = Object.keys(capabilityRecord).filter((field) => !(field in EXTERNAL_CLI_CAPABILITIES));
 	if (unknownCapabilities.length > 0) throw new Error(`${label}.capabilities has unsupported fields: ${unknownCapabilities.join(", ")}.`);
 	for (const [capability, expected] of Object.entries(EXTERNAL_CLI_CAPABILITIES)) {
+		if (capability === "supervisor") {
+			if (capabilityRecord.supervisor !== "unsupported" && capabilityRecord.supervisor !== "native-mcp") throw new Error(`${label}.capabilities.supervisor is invalid.`);
+			continue;
+		}
 		if (capabilityRecord[capability] !== expected) throw new Error(`${label}.capabilities.${capability} is invalid.`);
 	}
+	const supervisorCapability = capabilityRecord.supervisor as "unsupported" | "native-mcp";
 	if (metadata.machine !== undefined) parseExternalCliMachine(metadata.machine, label);
 	const safety = metadata.safety;
 	const hasSafetySource = parseExternalCliSafetySource(metadata.safetySource, label);
@@ -181,6 +211,10 @@ function parseExternalCliReceiptMetadata(value: unknown, key: string, source: st
 		const unknownSafety = Object.keys(safetyRecord).filter((field) => !["permissionMode", "tools", "mcp", "settingSources", "sessionPersistence"].includes(field));
 		if (unknownSafety.length > 0) throw new Error(`${label}.safety has unsupported fields: ${unknownSafety.join(", ")}.`);
 		if (safetyRecord.permissionMode !== "plan" || safetyRecord.tools !== "none" || safetyRecord.mcp !== "empty-strict" || safetyRecord.settingSources !== "none" || safetyRecord.sessionPersistence !== false) throw new Error(`${label}.safety is invalid.`);
+		if (supervisorCapability === "native-mcp") throw new Error(`${label}.safety is invalid.`);
+	} else if ((adapterRecord.id === "claude-code" || adapterRecord.id === "claude-code-writer") && !matchesCodeOwnedSafety(safety, adapterRecord.id)) {
+		// Workbench: a routed `anthropic/*` child carries its exact resolved tool plan and, with a supervisor, a strict supervisor MCP.
+		parseRoutedClaudeSafety(safety, adapterRecord.id === "claude-code-writer", supervisorCapability, label);
 	} else if (isCodeOwnedExternalCliAdapterId(adapterRecord.id)) {
 		parseCodeOwnedSafety(safety, adapterRecord.id, label);
 	} else if (adapterRecord.id === "grok-build") {
@@ -201,9 +235,19 @@ function parseExternalCliReceiptMetadata(value: unknown, key: string, source: st
 	const supervisor = metadata.supervisor;
 	if (!supervisor || typeof supervisor !== "object" || Array.isArray(supervisor)) throw new Error(`${label}.supervisor must be an object.`);
 	const supervisorRecord = supervisor as Record<string, unknown>;
-	const unknownSupervisor = Object.keys(supervisorRecord).filter((field) => !["mode", "reason"].includes(field));
-	if (unknownSupervisor.length > 0) throw new Error(`${label}.supervisor has unsupported fields: ${unknownSupervisor.join(", ")}.`);
-	if (supervisorRecord.mode !== "unsupported" || typeof supervisorRecord.reason !== "string" || !supervisorRecord.reason.trim()) throw new Error(`${label}.supervisor is invalid.`);
+	if (supervisorRecord.mode === "unsupported") {
+		const unknownSupervisor = Object.keys(supervisorRecord).filter((field) => !["mode", "reason"].includes(field));
+		if (unknownSupervisor.length > 0) throw new Error(`${label}.supervisor has unsupported fields: ${unknownSupervisor.join(", ")}.`);
+		if (typeof supervisorRecord.reason !== "string" || !supervisorRecord.reason.trim()) throw new Error(`${label}.supervisor is invalid.`);
+		if (supervisorCapability !== "unsupported") throw new Error(`${label}.supervisor mode does not match capabilities.`);
+	} else if (supervisorRecord.mode === "native-mcp") {
+		const unknownSupervisor = Object.keys(supervisorRecord).filter((field) => !["mode", "channelDir", "runId", "orchestratorSessionId"].includes(field));
+		if (unknownSupervisor.length > 0) throw new Error(`${label}.supervisor has unsupported fields: ${unknownSupervisor.join(", ")}.`);
+		if (typeof supervisorRecord.channelDir !== "string" || !path.isAbsolute(supervisorRecord.channelDir) || typeof supervisorRecord.runId !== "string" || !supervisorRecord.runId.trim() || typeof supervisorRecord.orchestratorSessionId !== "string" || !supervisorRecord.orchestratorSessionId.trim()) throw new Error(`${label}.supervisor is invalid.`);
+		if (supervisorCapability !== "native-mcp") throw new Error(`${label}.supervisor mode does not match capabilities.`);
+	} else {
+		throw new Error(`${label}.supervisor is invalid.`);
+	}
 	if (typeof metadata.nonResumableReason !== "string" || !metadata.nonResumableReason.trim()) throw new Error(`${label}.nonResumableReason is missing.`);
 	const outputArtifacts = metadata.outputArtifacts;
 	if (outputArtifacts !== undefined) {

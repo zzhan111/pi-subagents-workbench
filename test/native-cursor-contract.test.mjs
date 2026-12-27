@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { peerPaths } from '../native-host/peer-paths.mjs';
+process.env.JITI_ALIAS = JSON.stringify(peerPaths);
+process.env.PI_ASYNC_NATIVE_RUNNER = '1';
+await import('../runner-peer-preload.mjs');
+const { bindNativeCliSupervisor } = await import('../native-host/cli-launch.ts');
+const { assertCursorSupervisorResult, CURSOR_SUPERVISOR_NAMESPACE } = await import('../native-host/cursor-policy.ts');
+for (const result of [{ error: { error: 'missing' } }, { rejected: {} }, { success: { isError: true } }]) assert.throws(() => assertCursorSupervisorResult({ type: 'tool_call', subtype: 'completed', tool_call: { mcpToolCall: { args: { providerIdentifier: CURSOR_SUPERVISOR_NAMESPACE }, result } } }), /refusing alternate routes/);
+assert.doesNotThrow(() => assertCursorSupervisorResult({ type: 'tool_call', subtype: 'completed', tool_call: { mcpToolCall: { args: { providerIdentifier: CURSOR_SUPERVISOR_NAMESPACE }, result: { success: { isError: false } } } } }));
+assert.doesNotThrow(() => assertCursorSupervisorResult({ type: 'system' }));
+const { resolveCursorAgentLaunch } = await import('../src/runs/shared/cursor-agent-adapter.ts');
+const { describeNativeCliSupervisor, normalizeExternalCliRunnerStatus, resolveExternalCliRunnerStatus } = await import('../src/runs/shared/external-cli-contract.ts');
+const dir = fs.mkdtempSync(path.join(tmpdir(), 'pi-cursor-contract-'));
+const saved = { key: process.env.CURSOR_API_KEY, config: process.env.CURSOR_CONFIG_DIR, module: process.env.PI_SUBAGENT_LOCAL_BACKEND_MODULE, registry: process.env.PI_NATIVE_WORKBENCH_DIR };
+try {
+ const cwd = path.join(dir, 'workspace'), config = path.join(dir, 'config'); fs.mkdirSync(cwd); fs.mkdirSync(config);
+ const command = path.join(dir, 'fake-cursor'); fs.writeFileSync(command, `#!/usr/bin/env node\nconst fs = require("node:fs"), path = require("node:path"), dir = process.env.CURSOR_CONFIG_DIR; fs.mkdirSync(dir, {recursive:true}); const cfg = path.join(dir,"cli-config.json"); if(!fs.existsSync(cfg)) fs.writeFileSync(cfg,"{}"); console.log("--plugin-dir")\n`, { mode: 0o700 });
+ process.env.CURSOR_API_KEY = 'unit-test-not-a-credential'; process.env.CURSOR_CONFIG_DIR = config;
+ const original = { version: 1, model: 'composer-2.5', approvalMode: 'unrestricted', permissions: { allow: ['Shell(ls)', 'Mcp(other:*)'], deny: ['Shell(sudo)'] } };
+ const configFile = path.join(config, 'cli-config.json'); fs.writeFileSync(configFile, JSON.stringify(original));
+ const { environmentDigest } = await import('../native-host/cli-runner.ts');
+ const ownerDigest = environmentDigest('cursor-agent');
+ process.env.CURSOR_CONFIG_DIR = config + '-different-source';
+ assert.equal(environmentDigest('cursor-agent'), ownerDigest, 'Source config location is replaced by validated run-owned settings, not inherited by the CLI host.');
+ process.env.CURSOR_CONFIG_DIR = config;
+ const home = process.env.HOME; process.env.HOME = home + '-changed';
+ assert.notEqual(environmentDigest('cursor-agent'), ownerDigest, 'Machine home and credential identity must still fail closed.');
+ process.env.HOME = home;
+ const { createNativeSupervisorChannel } = await import('../src/intercom/native-supervisor-channel.ts');
+ for (const terminal of ['stopped', 'rejected']) for (const target of ['run', 'step']) {
+  const channelDir = path.join(dir, `pending-${terminal}-${target}`); fs.mkdirSync(path.join(channelDir, 'requests'), { recursive: true }); fs.mkdirSync(path.join(channelDir, 'replies'));
+  const requestFile = path.join(channelDir, 'requests', 'pending.json');
+  fs.writeFileSync(requestFile, JSON.stringify({ type: 'subagent.supervisor.request', id: 'pending', createdAt: Date.now(), expiresAt: Date.now() + 600000, reason: 'need_decision', message: 'block', expectsReply: true, orchestratorSessionId: 'unit-parent', runId: 'unit-run', agent: 'cursor-agent', childIndex: 0, toolCallId: 'tool-call' }));
+  const job = { status: 'running', steps: [{ status: 'running' }] }, sent = [], tools = [];
+  const state = { supervisorOwnerSessionId: 'unit-parent', asyncJobs: new Map([['unit-run', job]]), foregroundRuns: new Map(), foregroundControls: new Map() };
+  const channel = createNativeSupervisorChannel({ getAllTools: () => tools, registerTool: tool => tools.push(tool), sendMessage: message => sent.push(message) }, state, { getChannelDirs: () => ({ dirs: [channelDir] }) });
+  try {
+   channel.start(); assert.equal(channel.hasPendingRequests(), true); assert.equal(sent.length, 1);
+   if (target === 'run') job.status = terminal; else job.steps[0].status = terminal;
+   assert.equal(channel.hasPendingRequests(), false, 'Terminal child must release the finish barrier even if MCP died without deleting its request.');
+   assert.equal(fs.existsSync(requestFile), false);
+   assert.equal(channel.getSupervisorRequestState({ runId: 'unit-run', agent: 'cursor-agent', index: 0, currentTool: 'contact_supervisor', toolCallId: 'tool-call' }), 'resolved');
+  } finally { channel.dispose(); }
+ }
+ const launch = resolveCursorAgentLaunch({ adapter: 'cursor-agent', command, cwd, asyncDir: dir, stepIndex: 0 });
+ assert.equal(launch.args.filter(arg => arg === '--trust').length, 1);
+ assert.equal(launch.args[launch.args.indexOf('--sandbox') + 1], 'enabled');
+ assert.ok(!launch.args.some(arg => ['--force', '--yolo', '--approve-mcps'].includes(arg)));
+ const { createCursorAgentJsonlParser, clearCursorCliModelCacheForTests } = await import('../src/runs/shared/cursor-agent-adapter.ts');
+ const successThenHarmless = createCursorAgentJsonlParser();
+ assert.equal(successThenHarmless.parseLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'CURSOR_PARSER_OK' })).phase, 'completed');
+ assert.equal(successThenHarmless.parseLine(JSON.stringify({ type: 'heartbeat' })).phase, 'completed', 'Trailing harmless heartbeat still succeeds.');
+ assert.deepEqual(successThenHarmless.finish(), { state: 'completed', output: 'CURSOR_PARSER_OK' });
+ const successThenError = createCursorAgentJsonlParser();
+ assert.equal(successThenError.parseLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'CURSOR_PARSER_OK' })).phase, 'completed');
+ assert.equal(successThenError.parseLine(JSON.stringify({ type: 'error', message: 'late boom' })).phase, 'failed', 'Trailing error after success must fail.');
+ assert.match(successThenError.finish()?.error ?? '', /late boom/);
+
+ clearCursorCliModelCacheForTests();
+ const modelsBin = path.join(dir, 'fake-cursor-models');
+ fs.writeFileSync(modelsBin, '#!/usr/bin/env node\nif (process.argv.includes("models")) { console.log("auto - Auto (current, default)\\ngpt-5.6-sol-high - GPT-5.6 Sol 1M High\\n"); process.exit(0); }\nconsole.log("2026.03.01-abcdef0");\n', { mode: 0o700 });
+ const requestedCursorModel = 'gpt-5.6-sol-high';
+ const modeled = resolveCursorAgentLaunch({ adapter: 'cursor-agent', command: modelsBin, cwd, asyncDir: dir, stepIndex: 1, model: requestedCursorModel });
+ assert.equal(modeled.args[modeled.args.indexOf('--model') + 1], requestedCursorModel);
+ assert.equal(modeled.args.filter((arg) => arg === requestedCursorModel).length, 1, 'Cursor argv must carry the exact requested model and no other model literal.');
+ assert.ok(!resolveCursorAgentLaunch({ adapter: 'cursor-agent', command, cwd, asyncDir: dir, stepIndex: 2, model: 'default' }).args.includes('--model'));
+ clearCursorCliModelCacheForTests();
+ const hungModels = path.join(dir, 'fake-cursor-models-hang');
+ fs.writeFileSync(hungModels, '#!/usr/bin/env node\nif (process.argv.includes("models")) { setInterval(() => {}, 1 << 30); }\nconsole.log("2026.03.01-abcdef0");\n', { mode: 0o700 });
+ assert.throws(
+  () => resolveCursorAgentLaunch({ adapter: 'cursor-agent', command: hungModels, cwd, asyncDir: dir, stepIndex: 3, model: requestedCursorModel, commandPrefixArgs: undefined }),
+  /model probe timed out/i,
+ );
+ const metadata = { channelDir: path.join(dir, 'channel'), runId: 'cursor-owned', agent: 'cursor-agent', childIndex: 0, orchestratorSessionId: 'parent-owned', model: 'default' };
+ const before = fs.readdirSync(dir).sort();
+ assert.throws(() => bindNativeCliSupervisor('cursor-agent', launch, metadata, dir, { supervisor: false }, cwd), /explicitly disabled/);
+ assert.deepEqual(fs.readdirSync(dir).sort(), before);
+ process.env.PI_NATIVE_WORKBENCH_DIR = dir; process.env.PI_SUBAGENT_LOCAL_BACKEND_MODULE = fileURLToPath(new URL('../native-host/backend.ts', import.meta.url));
+ const { runSingleStepInner } = await import('../src/runs/background/subagent-runner.ts');
+ const denied = await runSingleStepInner({ agent: 'cursor-agent', task: 'Read-only admission check', context: 'fresh', runner: { type: 'external-cli', adapter: 'cursor-agent', command, capabilities: { supervisor: false } } }, { placeholder: '{previous}', previousOutput: '', outputFile: path.join(dir, 'output.txt'), cwd, id: 'denied-native', flatIndex: 0, parentSessionId: 'parent-owned' });
+ assert.equal(denied.exitCode, 1); assert.equal(denied.execution.status, 'failed'); assert.match(denied.error, /Native CLI admission failed:.*explicitly disabled/);
+ assert.equal(denied.runner.capabilities.supervisor, 'unsupported');
+ assert.deepEqual(fs.readdirSync(dir).sort(), before, 'Admission failure returns normally without allocating resources.');
+ const originalExecPath = process.execPath;
+ Object.defineProperty(process, 'execPath', { value: path.join(dir, 'pi') });
+ const bound = bindNativeCliSupervisor('cursor-agent', launch, metadata, dir, undefined, cwd);
+ Object.defineProperty(process, 'execPath', { value: originalExecPath });
+ assert.ok(launch.args.includes('ask')); assert.ok(!bound.args.includes('--mode'));
+ assert.ok(bound.args.includes('--trust')); assert.equal(bound.args[bound.args.indexOf('--sandbox') + 1], 'enabled');
+ assert.ok(!bound.args.some(arg => ['--force', '--yolo', '--approve-mcps', '--model'].includes(arg)));
+ const values = bound.environment.values;
+ const privateConfig = JSON.parse(fs.readFileSync(path.join(values.CURSOR_CONFIG_DIR, 'cli-config.json'), 'utf8'));
+ assert.equal(privateConfig.model, original.model); assert.equal(privateConfig.approvalMode, 'allowlist');
+ assert.deepEqual(privateConfig.permissions.allow, ['Shell(ls)', `Mcp(${CURSOR_SUPERVISOR_NAMESPACE}:contact_supervisor)`]);
+ assert.deepEqual(privateConfig.permissions.deny, ['Shell(sudo)', 'Shell(*)', 'Write(**)', 'Write(/**)']);
+ assert.equal(values.XDG_CONFIG_HOME, process.env.XDG_CONFIG_HOME ?? path.join(process.env.HOME, '.config'));
+ assert.equal(values.XDG_CACHE_HOME, process.env.XDG_CACHE_HOME ?? path.join(process.env.HOME, '.cache'));
+ assert.ok(!fs.existsSync(path.join(values.CURSOR_CONFIG_DIR, 'auth.json')), 'Never snapshot rotating machine credentials.');
+ assert.equal(values.HOME, undefined, 'Keep native HOME/plugin cache identity; never create a new user home.');
+ assert.equal(fs.statSync(values.CURSOR_CONFIG_DIR).mode & 0o777, 0o700);
+ assert.equal(fs.statSync(path.join(values.CURSOR_CONFIG_DIR, 'cli-config.json')).mode & 0o777, 0o600);
+ const plugin = bound.args[bound.args.indexOf('--plugin-dir') + 1];
+ assert.equal(path.basename(plugin), 'pi-supervisor');
+ assert.equal(CURSOR_SUPERVISOR_NAMESPACE, 'plugin-pi-supervisor-pi-supervisor');
+ const mcp = JSON.parse(fs.readFileSync(path.join(plugin, 'mcp.json'), 'utf8'));
+ assert.match(path.basename(mcp.mcpServers['pi-supervisor'].command), /^node(?:\.exe|js(?:\.exe)?)?$/u);
+ assert.equal(mcp.mcpServers['pi-supervisor'].args.at(-1), bound.ownerPath);
+ assert.equal(fs.statSync(path.join(plugin, 'mcp.json')).mode & 0o777, 0o600);
+ const generic = resolveExternalCliRunnerStatus({ adapter: 'cursor-agent', command }); assert.equal(generic.capabilities.supervisor, 'unsupported');
+ const runner = describeNativeCliSupervisor({ ...generic, args: bound.args }, bound.supervisorBinding);
+ assert.equal(runner.safety.mode, 'supervised-agent'); assert.equal(runner.safety.permissions, 'deny-write-and-shell');
+ assert.equal(normalizeExternalCliRunnerStatus(runner).capabilities.supervisor, 'native-mcp');
+ assert.deepEqual(normalizeExternalCliRunnerStatus(runner).safety, runner.safety);
+ assert.equal(normalizeExternalCliRunnerStatus({ ...runner, machine: {} }).capabilities.supervisor, 'unsupported');
+ assert.equal(JSON.stringify(JSON.parse(fs.readFileSync(configFile, 'utf8'))), JSON.stringify(original));
+ fs.mkdirSync(path.join(cwd, '.cursor')); fs.writeFileSync(path.join(cwd, '.cursor', 'cli.json'), JSON.stringify({ approvalMode: 'unrestricted' }));
+ assert.throws(() => bindNativeCliSupervisor('cursor-agent', launch, metadata, dir, undefined, cwd), /project permission overrides/);
+ fs.unlinkSync(path.join(cwd, '.cursor', 'cli.json'));
+ fs.writeFileSync(configFile, JSON.stringify({ ...original, permissions: { deny: ['Mcp(*:*)'] } }));
+ assert.throws(() => bindNativeCliSupervisor('cursor-agent', launch, metadata, dir, undefined, cwd), /denies the required supervisor/);
+ fs.writeFileSync(configFile, JSON.stringify(original)); fs.writeFileSync(command, '#!/usr/bin/env node\nconsole.log("missing tool")\n', { mode: 0o700 });
+ assert.throws(() => bindNativeCliSupervisor('cursor-agent', launch, metadata, dir, undefined, cwd), /required --plugin-dir/);
+ console.log('PASS: native Cursor scoped policy/config, immutable machine settings, CLI-owned credentials/cache, truthful receipts and fail-closed opt-in. Mocked CLI help; real stdio MCP bootstrap; zero model calls.');
+} finally {
+ for (const [name, value] of [['CURSOR_API_KEY', saved.key], ['CURSOR_CONFIG_DIR', saved.config], ['PI_SUBAGENT_LOCAL_BACKEND_MODULE', saved.module], ['PI_NATIVE_WORKBENCH_DIR', saved.registry]]) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+ fs.rmSync(dir, { recursive: true, force: true });
+}

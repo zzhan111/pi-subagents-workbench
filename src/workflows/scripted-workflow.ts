@@ -5,6 +5,7 @@ import { createWorkflowScriptWorker } from "./workflow-script-worker.ts";
 import { DEFAULT_GLOBAL_CONCURRENCY_LIMIT, Semaphore } from "../runs/shared/parallel-utils.ts";
 import { HOST_STEP_MAX_COUNT } from "../runs/shared/host-step-status.ts";
 import { describeGateAcceptanceConflict, parseGateInput } from "../runs/shared/acceptance.ts";
+import { normalizeModelDiversityPolicy, type ModelDiversityPolicy } from "../runs/shared/model-diversity.ts";
 import { REQUIRE_LAUNCHER_SCOPE_ERROR } from "../runs/shared/runner-launcher.ts";
 import type { AcceptanceRecoveryMetadata, HostStepNode, SingleResult, WorkflowScriptFailureKind } from "../shared/types.ts";
 import { toolCall } from "../shared/tool-call.ts";
@@ -199,7 +200,8 @@ export interface RunWorkflowScriptOptions {
 	continueAfterAbortWhenChildrenSettled?: (abortError: Error) => boolean;
 	/** Maximum children executing concurrently within this workflow. Defaults to 20. */
 	globalConcurrencyLimit?: number;
-	admit?: (calls: Array<{ key: string; params: Record<string, unknown> }>, signal: AbortSignal) => void | Promise<void>;
+	/** Runs once per runs.all batch (or single runs.run) before any of its children launch. */
+	admit?: (calls: Array<{ key: string; params: Record<string, unknown> }>, signal: AbortSignal, batch?: { modelDiversity?: ModelDiversityPolicy }) => void | Promise<void>;
 	launch: (key: string, params: Record<string, unknown>, signal: AbortSignal, admission: { admitted: boolean; batch: boolean }) => Promise<WorkflowScriptChildResult>;
 	resolveResume?: (reference: WorkflowReceiptResumeReference | string, signal: AbortSignal, index?: number) => string | WorkflowResolvedResumeReference | Promise<string | WorkflowResolvedResumeReference>;
 	status: (keyOrRunId: string, signal: AbortSignal) => Promise<WorkflowScriptChildResult>;
@@ -1869,7 +1871,7 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 			}
 			const startedAt = Date.now();
 			const batch = isRecord(message.args.batch) && typeof message.args.batch.id === "string" && Array.isArray(message.args.batch.calls)
-				? { id: message.args.batch.id, calls: message.args.batch.calls.filter((call): call is { key: string; params: Record<string, unknown> } => isRecord(call) && typeof call.key === "string" && isRecord(call.params)) }
+				? { id: message.args.batch.id, calls: message.args.batch.calls.filter((call): call is { key: string; params: Record<string, unknown> } => isRecord(call) && typeof call.key === "string" && isRecord(call.params)), modelDiversity: message.args.batch.modelDiversity }
 				: undefined;
 			let admission = batch ? batchAdmissions.get(batch.id) : undefined;
 			if (!admission) {
@@ -1882,7 +1884,10 @@ export async function runWorkflowScript(options: RunWorkflowScriptOptions): Prom
 				admission = Promise.resolve().then(() => {
 					if (settled || finishing || draining) return;
 					for (const call of calls) assertRecoveryBarrierAllowsRun(call.key, call.params);
-					return options.admit?.(calls, childController.signal);
+					const modelDiversity = batch?.modelDiversity === undefined ? undefined : normalizeModelDiversityPolicy(batch.modelDiversity, calls.length);
+					// Fail closed: a declared diversity requirement is never silently dropped by a host that cannot check it.
+					if (modelDiversity && !options.admit) throw new Error("runs.all modelDiversity cannot be enforced by this workflow host.");
+					return options.admit?.(calls, childController.signal, modelDiversity ? { modelDiversity } : {});
 				});
 				if (batch) batchAdmissions.set(batch.id, admission);
 			}

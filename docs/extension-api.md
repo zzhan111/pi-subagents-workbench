@@ -2,6 +2,10 @@
 
 Public seams for other Pi extensions and host integrations: the in-process RPC, the structured delegation API, launch preflight, capability ceilings, the background-work provider contract, and the Herdr integration.
 
+## Local child execution backends
+
+This source fork exports `pi-subagents/local-child-backend`. The `PI_SUBAGENT_LOCAL_BACKEND_MODULE` environment setting selects a trusted backend through the shared production native-child factory, not the factory-replacement test seams. See [Local child backend contract](local-child-backend.md) for admission, exact invocation identity, complete launch forwarding, shutdown ownership, and scope limits.
+
 ## Trusted workflow resources
 
 Loaded trusted TypeScript extensions can import `registerWorkflowResource` from `pi-subagents/workflow-resources`. This subpath does not load the main extension and exposes no resolver or permit constructor. Its exported types are `RegisterWorkflowResourceInput`, `WorkflowResourceDefinition`, and `WorkflowResourceRegistration`:

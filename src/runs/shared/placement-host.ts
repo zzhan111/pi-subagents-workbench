@@ -46,7 +46,9 @@ export interface PlacementPaneHost<C extends PlacementSockets = PlacementSockets
 	closeOwnedPane(connection: C, owned: PlacementOwnedPane, run: PlacementOwnedRun): Promise<void>;
 }
 
-const HERDR_ALLOCATION_LOCK_TIMEOUT_MS = 10_000, HERDR_ALLOCATION_LOCK_POLL_MS = 25;
+// One allocation holds the lock for seconds (split plus reflow, longer as the grid fills), so
+// parallel children queue: 10s timed out the fourth of four. A dead holder is still recovered.
+const HERDR_ALLOCATION_LOCK_TIMEOUT_MS = 120_000, HERDR_ALLOCATION_LOCK_POLL_MS = 25;
 export function herdrPaneAllocationKey(target: string, session: string | null, cwd: string): string { return JSON.stringify([target, session, cwd]); }
 function assertPrivateDir(directory: string): void { const stat = fs.lstatSync(directory); if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o777) !== 0o700 || (typeof process.getuid === "function" && stat.uid !== process.getuid())) throw new Error("Herdr allocation path is not a mode-0700 agent-private owned directory."); }
 function ensurePrivateChild(parent: string, name: string): string { const directory = path.join(parent, name); try { fs.mkdirSync(directory, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; } assertPrivateDir(directory); return directory; }

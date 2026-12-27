@@ -34,9 +34,12 @@ import {
 } from "./child-tool-plan.ts";
 import type { ChildRuntimeConfig } from "./child-runtime-config.ts";
 import { createCapturedChildHooks, withChildSessionErrorReporting } from "./child-hooks.ts";
+import { CHILD_HOOK_REVISION, type CanonicalChildDescriptor, type OwnerRecord } from "./canonical-child-launch.ts";
 import type { ChildTranscriptWriter } from "../../shared/child-transcript.ts";
 import type { ChildSessionLaunch, ChildSessionStorage } from "./child-session.ts";
 import { createRequiredChildExtensionIdentity, resolveRequiredChildExtensions, type RequiredChildExtensionSnapshot } from "../../shared/required-child-extensions.ts";
+
+const canonicalLaunches = new WeakMap<InProcessChildLaunch, { runner: boolean; captured: ReturnType<typeof createCapturedChildHooks> }>();
 
 /** Environment variable pi-mcp-adapter reads for the tools a child may expose. */
 export const MCP_DIRECT_TOOLS_ENV = "MCP_DIRECT_TOOLS";
@@ -148,9 +151,46 @@ export interface InProcessChildLaunch {
 	capabilityAudit?: SubagentCapabilityAudit;
 }
 
-/** Actual host create-input boundary. Evidence remains explicitly opt-in and dormant in production. */
+/** Attach owner captures at the actual session creation boundary. */
 export function createReportedChildSessionInput(launch: InProcessChildLaunch, transcriptWriter?: ChildTranscriptWriter): ChildSessionLaunch {
-	return withChildSessionErrorReporting(launch.session, transcriptWriter);
+	const session = withChildSessionErrorReporting(launch.session, transcriptWriter);
+	const canonical = canonicalLaunches.get(launch);
+	if (canonical) registerCanonicalChildOwner(session, canonical.runner, canonical.captured);
+	return session;
+}
+
+interface CanonicalOwner { descriptor(): CanonicalChildDescriptor; receive(record: OwnerRecord): void; retainCompletionIntentContext(context: ArbiterModelContext): void }
+const canonicalOwners = new WeakMap<ChildSessionLaunch, CanonicalOwner>();
+
+function registerCanonicalChildOwner(launch: ChildSessionLaunch, runner: boolean, captured: ReturnType<typeof createCapturedChildHooks>): void {
+	const hooks = launch.hooks;
+	const factories = hooks.map((hook) => hook.factory);
+	const reporting = launch.onExtensionError;
+	const runtime = launch.runtime;
+	const { toolDiagnostic: _diagnostic, runtimeAcknowledgements: _acks, watchdogStatus: _watchdog, runtimeState: _state, holdFinalDrain: _held, hasPendingSupervisorRequest: _pending, structuredOutput, ...data } = runtime;
+	const runtimeData = { ...data, ...(structuredOutput ? { structuredOutput: { schema: structuredOutput.schema, acceptanceReport: structuredOutput.acceptanceReport } } : {}) };
+	canonicalOwners.set(launch, {
+		retainCompletionIntentContext: captured.retainCompletionIntentContext,
+		descriptor() {
+			if (launch.hooks !== hooks || hooks.length !== factories.length || factories.some((factory, index) => hooks[index]?.factory !== factory) || launch.runtime !== runtime || launch.onExtensionError !== reporting) throw new Error("Canonical launch hooks/runtime/reporting changed after construction.");
+			const { hooks: _hooks, runtime: _runtime, parentProviderRegistry: _providers, onExtensionError: _error, ...session } = launch;
+			return { revision: CHILD_HOOK_REVISION, session, runtime: runtimeData, runner };
+		},
+		receive(record) {
+			switch (record.kind) {
+				case "structured": structuredOutput?.capture(record.value, record.acceptanceReport); break;
+				case "watchdog": runtime.watchdogStatus?.(record.value); break;
+				case "extension-error": launch.onExtensionError?.(record.value); break;
+				default: captured.receive(record);
+			}
+		},
+	});
+}
+
+export function canonicalChildOwner(launch: ChildSessionLaunch): CanonicalOwner {
+	const owner = canonicalOwners.get(launch);
+	if (!owner) throw new Error("Native host requires a production canonical launch.");
+	return owner;
 }
 
 function escapeXmlAttr(value: string): string {
@@ -360,7 +400,7 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 			: {}),
 	};
 
-	return {
+	const launch: InProcessChildLaunch = {
 		toolPlan,
 		config,
 		session,
@@ -373,4 +413,6 @@ export function buildInProcessChildLaunch(input: BuildInProcessChildLaunchInput)
 		launchResolvedExtensions,
 		...(toolPlan.capabilityAudit ? { capabilityAudit: toolPlan.capabilityAudit } : {}),
 	};
+	canonicalLaunches.set(launch, { runner: input.host === "runner", captured: capturedHooks });
+	return launch;
 }

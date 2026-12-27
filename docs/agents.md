@@ -121,6 +121,8 @@ The level travels as the same `:level` suffix Pi children use, on the `model` fi
 
 `subagents.maxThinking` applies here the way it does to a native Pi child: a request above the ceiling fails before the child starts, compared on the requested level rather than on the effort it maps to. An enforced `subagents.modelScope` applies too, checked against the id that will reach the CLI; a launch that pins no model at all fails closed, because the CLI's own default cannot be checked. Every other external runner still refuses both fields.
 
+Routed `anthropic/*` children are different: the runner passes the exact resolved tool plan into `resolveClaudeCodeLaunch`, which emits `--permission-mode dontAsk`, exact `--tools`/`--allowedTools`, and a supervisor bit only when `contact_supervisor` is declared. Bind injects the run-owned supervisor MCP only for that bit. Direct profile argv above stays byte-for-byte unchanged. Evidence for supervisor discovery is deterministic fake-CLI/MCP only until a separately authorized paid Claude smoke.
+
 Run it asynchronously:
 
 ```text

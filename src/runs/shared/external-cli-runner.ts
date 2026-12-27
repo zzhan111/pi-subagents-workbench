@@ -20,7 +20,8 @@ import {
 const MAX_OUTPUT_TAIL_BYTES = 64 * 1024;
 const MAX_ERROR_TAIL_BYTES = 64 * 1024;
 const MAX_RAW_LOG_BYTES = 8 * 1024 * 1024;
-const MAX_PARSER_LINE_BYTES = 256 * 1024;
+/** Shared ceiling for unterminated parser/transcript line buffers. */
+export const MAX_PARSER_LINE_BYTES = 256 * 1024;
 const MAX_PARSER_STREAM_BYTES = 32 * 1024 * 1024;
 const MAX_PARSER_OUTPUT_BYTES = 1024 * 1024;
 const MAX_OVERSIZED_LINE_PREFIX_BYTES = 512;
@@ -65,6 +66,27 @@ export function parseExternalCliJsonlEvent(line: string, label: string, maxTypeL
 	return event;
 }
 
+/** Classify a post-terminal JSONL event: keep success for status/heartbeat/usage, fail on error/failed terminals. */
+export function classifyTrailingExternalCliEvent(event: Record<string, unknown>): "harmless" | "failure" | "other" {
+	const type = event.type;
+	if (type === "error" || type === "turn.failed") return "failure";
+	if (type === "result") {
+		return event.subtype === "success" && event.is_error === false ? "other" : "failure";
+	}
+	if (type === "status" && event.phase === "turn_end") {
+		const reason = event.reason;
+		if (reason && typeof reason === "object" && !Array.isArray(reason)) {
+			const kind = (reason as Record<string, unknown>).kind;
+			if (typeof kind === "string" && kind && kind !== "completed") return "failure";
+		}
+		return "harmless";
+	}
+	if (type === "status" || type === "heartbeat" || type === "usage" || type === "token_usage" || type === "rate_limits") {
+		return "harmless";
+	}
+	return "other";
+}
+
 export interface ExternalCliRunResult {
 	output: string;
 	exitCode: number | null;
@@ -91,7 +113,7 @@ function narrowLimit(value: number | undefined, ceiling: number, label: string):
 	return value;
 }
 
-function externalEnvironment(allowlist: readonly string[] | undefined, values: Readonly<Record<string, string>> | undefined): NodeJS.ProcessEnv {
+export function externalEnvironment(allowlist: readonly string[] | undefined, values: Readonly<Record<string, string>> | undefined): NodeJS.ProcessEnv {
 	// An adapter allowlist is a deliberate choice, so only the inherited default is filtered.
 	if (!allowlist) return omitGitRoutingEnv(omitExtensionBindingsEnv(process.env));
 	const allowed = new Set(allowlist);

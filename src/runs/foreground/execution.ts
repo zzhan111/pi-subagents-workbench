@@ -25,8 +25,10 @@ import {
 	INTERCOM_DETACH_RESPONSE_EVENT,
 	type AcceptanceLedger,
 	type ResolvedAcceptanceConfig,
+	TEMP_ROOT_DIR,
 	truncateOutput,
 } from "../../shared/types.ts";
+import { nativeHarnessAccess, nativeHarnessRoute } from "../../../native-host/model-routes.ts";
 import {
 	DEFAULT_CONTROL_CONFIG,
 	buildControlEvent,
@@ -58,11 +60,13 @@ import { preflightLaunchCwd } from "../shared/launch-cwd.ts";
 import { createJsonlWriter } from "../../shared/jsonl-writer.ts";
 import { createOrcaProgressTab, type OrcaProgressTab } from "../shared/orca-progress-tabs.ts";
 import { resolvePermissionRules } from "../shared/permissions.ts";
-import { applyThinkingSuffix, deriveForkPromptCacheKey, supervisorChannelDir } from "../shared/child-tool-plan.ts";
+import { applyThinkingSuffix, deriveForkPromptCacheKey, resolveClaudeCliToolPlan, resolvePiLaunchToolPlan, supervisorChannelDir } from "../shared/child-tool-plan.ts";
 import { retainsChildCommand } from "../shared/child-commands.ts";
+import { resolveClaudeCodeLaunch } from "../shared/claude-code-adapter.ts";
+import { buildExternalCliPrompt, runExternalCli } from "../shared/external-cli-runner.ts";
 import { deriveChildSessionName } from "../../shared/child-session-name.ts";
 import { assertAgentAllowedByCapabilityCeiling, intersectSubagentCapabilityCeilings, resolveCurrentSubagentCapabilityCeiling } from "../shared/capability-ceiling.ts";
-import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking, THINKING_LEVELS } from "../../shared/model-info.ts";
+import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking, splitKnownThinkingSuffix, THINKING_LEVELS } from "../../shared/model-info.ts";
 import { assertThinkingWithinCeiling, intersectThinkingCeilings } from "../../shared/thinking-ceiling.ts";
 import { formatStructuredOutputRejectionError, MISSING_STRUCTURED_ACCEPTANCE_REPORT_ERROR, MISSING_STRUCTURED_OUTPUT_CALL_ERROR, STRUCTURED_OUTPUT_FOLLOW_UP, validateStructuredOutputValue } from "../shared/structured-output.ts";
 import { formatMidToolExitError, isOrdinaryToolForMidToolExit } from "../shared/process-signal.ts";
@@ -350,6 +354,61 @@ const STOPPED_BEFORE_COMPLETION_ERROR = "Subagent stopped before completion.";
 // Kept off the result so the object returned in tool details stays plain JSON.
 const attemptRecoveryState = new WeakMap<SingleResult, { afterCompactionSettlement: boolean; remainingTimeoutMs?: number }>();
 
+
+/**
+ * Official Anthropic children run on the Claude Code CLI, which owns that login: Pi holds no
+ * Anthropic credential. Foreground binds no supervisor channel, so contact_supervisor is dropped.
+ */
+async function runClaudeCodeAttempt(
+	runtimeCwd: string,
+	agent: AgentConfig,
+	task: string,
+	model: string,
+	options: RunSyncOptions,
+	systemPrompt: string,
+): Promise<SingleResult> {
+	const cwd = options.cwd ?? runtimeCwd;
+	const base = { index: options.index ?? 0, agent: agent.name, task, messages: [], usage: emptyUsage(), model };
+	try {
+		const plan = resolvePiLaunchToolPlan({
+			tools: agent.tools,
+			excludeTools: agent.excludeTools,
+			cwd,
+			model,
+			capabilityCeiling: options.capabilityCeiling,
+			hostAvailableBuiltins: options.hostAvailableBuiltins,
+		});
+		const routed = resolveClaudeCliToolPlan(plan, options.hostAvailableBuiltins);
+		const access = nativeHarnessAccess(plan.explicitToolAllowlist ? plan.effectiveToolAllowlist : undefined, {
+			excludeTools: plan.excludeTools,
+			capabilityCeiling: plan.capabilityCeiling,
+		});
+		const baseModel = splitKnownThinkingSuffix(model).baseModel;
+		const launch = resolveClaudeCodeLaunch({
+			adapter: access === "workspace-write" ? "claude-code-writer" : "claude-code",
+			command: "claude",
+			model: baseModel.slice(baseModel.indexOf("/") + 1),
+			toolPlan: { tools: routed.tools.filter((tool) => tool !== "contact_supervisor"), requiredTools: routed.requiredTools },
+		});
+		const ran = await runExternalCli({
+			command: launch.command,
+			args: launch.args,
+			cwd,
+			prompt: buildExternalCliPrompt(systemPrompt, task),
+			asyncDir: path.join(TEMP_ROOT_DIR, "claude-sync-runs", `${options.runId ?? "run"}-${options.index ?? 0}-${Date.now()}`),
+			stepIndex: 0,
+			environment: launch.environment,
+			preflight: launch.preflight,
+			parser: launch.parser,
+			registerStop: (stop) => {
+				if (stop) options.signal?.addEventListener("abort", stop, { once: true });
+			},
+		});
+		return { ...base, exitCode: ran.exitCode ?? 1, finalOutput: ran.output, ...(ran.error ? { error: ran.error } : {}) };
+	} catch (error) {
+		return { ...base, exitCode: 1, error: error instanceof Error ? error.message : String(error) };
+	}
+}
 
 async function runSingleAttempt(
 	runtimeCwd: string,
@@ -816,7 +875,11 @@ async function runSingleAttempt(
 					try { await session?.finishCommands?.(); }
 					catch (error) { result.error = error instanceof Error ? error.message : String(error); code = 1; }
 				}
-				await session?.dispose();
+				try { await session?.dispose(); }
+				catch (error) {
+					// Workbench: a native session's dispose settles its pane, so a failed settlement fails the run.
+					if (session?.settle) { result.error = error instanceof Error ? error.message : String(error); code = 1; }
+				}
 			}).catch(() => undefined).then(() => {
 				resolve(code);
 			});
@@ -1375,7 +1438,14 @@ async function runSingleAttempt(
 		};
 
 		/** The child run ended (or was forced to end); fold in the captures and finish. */
+		let settlementPending = false;
 		const settle = (promptError: unknown, forced = false): void => {
+			if (settlementPending || lifecycleFinished || sessionSettled) return;
+			if (!session?.settle) return finishSettlement(promptError, forced);
+			settlementPending = true;
+			void session.settle().then(() => finishSettlement(promptError, forced), (error) => finishSettlement(error, forced));
+		};
+		const finishSettlement = (promptError: unknown, forced = false): void => {
 			if (lifecycleFinished || sessionSettled) return;
 			sessionSettled = true;
 			clearFinalDrainTimers();
@@ -1995,7 +2065,9 @@ async function runSyncCompletionInner(
 	}
 	for (let attemptIndex = 0; attemptIndex < 2; attemptIndex++) {
 		const outputSnapshot = captureSingleOutputSnapshot(options.outputPath);
-		const attemptResult = await runSingleAttempt(runtimeCwd, agent, recoveryPrompt, candidate, attemptOptions, {
+		const attemptResult = candidate && nativeHarnessRoute(candidate).harness === "claude-cli"
+			? await runClaudeCodeAttempt(runtimeCwd, agent, recoveryPrompt, candidate, attemptOptions, acceptancePrompt ? `${systemPrompt}\n${acceptancePrompt}` : systemPrompt)
+			: await runSingleAttempt(runtimeCwd, agent, recoveryPrompt, candidate, attemptOptions, {
 			sessionEnabled,
 			systemPrompt,
 			acceptancePrompt,

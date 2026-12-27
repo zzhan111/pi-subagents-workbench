@@ -598,7 +598,8 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				try { await session?.finishCommands?.(); }
 				catch (error) { commandError = error instanceof Error ? error.message : String(error); }
 			}
-			await Promise.resolve().then(() => session?.dispose()).catch(() => undefined);
+			// Workbench: a native session's dispose settles its pane, so its failure is reported; other sessions stay best effort.
+			await Promise.resolve().then(() => session?.dispose()).catch((error: unknown) => { if (session?.settle) throw error; });
 			return commandError;
 		};
 
@@ -608,7 +609,14 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 			}
 		};
 		/** The child run ended (or was forced to end); fold in the outcome once the child's shutdown work is done. */
+		let settlementPending = false;
 		const settle = (promptError: unknown, forced = false): void => {
+			if (settlementPending || settled) return;
+			if (!session?.settle) return finishSettlement(promptError, forced);
+			settlementPending = true;
+			void session.settle().then(() => finishSettlement(promptError, forced), (error) => finishSettlement(error, forced));
+		};
+		const finishSettlement = (promptError: unknown, forced = false): void => {
 			if (settled) return;
 			settled = true;
 			failUnconsumedSteers();
@@ -658,17 +666,21 @@ export function runChildSession(input: RunChildSessionInput): Promise<RunChildSe
 				: interrupted || (forcedDrainAfterFinalSuccess && !forcedDrainAfterEmptyTerminal)
 					? 0
 					: finalError || promptError !== undefined ? 1 : 0;
-			void closed.then((commandError) => {
+			let shutdownFailure: string | undefined;
+			void closed.catch((shutdownError: unknown) => {
+				shutdownFailure = `Child shutdown failed: ${shutdownError instanceof Error ? shutdownError.message : String(shutdownError)}`;
+				return undefined;
+			}).then((commandError) => {
 				if (commandError) { finalError ??= commandError; exitCode = 1; }
 				const result: RunChildSessionResult = omitUndefined({
-					exitCode,
+					exitCode: shutdownFailure ? 1 : exitCode,
 					messages,
 					usage: terminalUsage,
 					toolCount,
 					durationMs: Date.now() - startedAt,
 					model,
 					nativeMachine: session?.machineEvidence ? { provider: session.machineEvidence.provider, machineId: session.machineEvidence.machineId, ...(session.machineEvidence.initial ? { initialGit: session.machineEvidence.initial } : {}), ...(session.machineEvidence.final ? { finalGit: session.machineEvidence.final } : {}) } : undefined,
-					error: stopped ? stopMessage() : timedOut ? (error ?? timeoutMessage()) : interrupted || (forcedDrainAfterFinalSuccess && !forcedDrainAfterEmptyTerminal && !commandError) ? undefined : finalError,
+					error: shutdownFailure ?? (stopped ? stopMessage() : timedOut ? (error ?? timeoutMessage()) : interrupted || (forcedDrainAfterFinalSuccess && !forcedDrainAfterEmptyTerminal && !commandError) ? undefined : finalError),
 					finalOutput: (timedOut || stopped) && !finalOutput.trim() ? (stopped ? stopMessage() : error ?? timeoutMessage()) : finalOutput,
 					outputState: finalOutput.trim() ? "present" : "absent",
 					outputPartial: partialCause && streamedPartial ? true : undefined,

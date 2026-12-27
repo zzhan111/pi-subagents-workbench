@@ -44,6 +44,7 @@ export class HerdrPiFrameDecoder {
 			const newline = this.#buffer.indexOf(10);
 			if ((newline < 0 ? this.#buffer.byteLength : newline) >= HERDR_PI_MAX_FRAME_BYTES) throw new Error(`Herdr Pi frame exceeds ${HERDR_PI_MAX_FRAME_BYTES} bytes.`);
 			if (newline < 0) break;
+			if (newline + 1 > HERDR_PI_MAX_FRAME_BYTES) throw new Error(`Herdr Pi frame exceeds ${HERDR_PI_MAX_FRAME_BYTES} bytes.`);
 			const line = this.#buffer.subarray(0, newline);
 			this.#buffer = this.#buffer.subarray(newline + 1);
 			let value: unknown;
@@ -54,6 +55,7 @@ export class HerdrPiFrameDecoder {
 			validateHerdrPiRunId(frame.runId);
 			frames.push(frame);
 		}
+		if (this.#buffer.byteLength >= HERDR_PI_MAX_FRAME_BYTES) throw new Error(`Herdr Pi frame exceeds ${HERDR_PI_MAX_FRAME_BYTES} bytes.`);
 		return frames;
 	}
 	end(): void { if (this.#buffer.byteLength) throw new Error("Herdr Pi bridge ended with a partial frame."); }

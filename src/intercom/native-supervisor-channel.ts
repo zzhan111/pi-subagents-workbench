@@ -305,18 +305,21 @@ export function topLevelSupervisorTool(): ToolDefinition<typeof ContactSuperviso
 }
 
 /**
- * Register the child-side `contact_supervisor` tool. The host passes the
- * channel metadata in the child runtime config.
+ * The child-side `contact_supervisor` tool. The host passes the channel
+ * metadata in the child runtime config.
  */
-export function registerNativeSupervisorClient(pi: ExtensionAPI, metadata: ChildSupervisorMetadata | undefined): void {
-	if (!metadata || hasTool(pi, CONTACT_SUPERVISOR_TOOL_NAME)) return;
-	const tool: ToolDefinition<typeof ContactSupervisorParamsSchema, Record<string, unknown>> = {
+export function createNativeSupervisorTool(metadata: ChildSupervisorMetadata): ToolDefinition<typeof ContactSupervisorParamsSchema, Record<string, unknown>> {
+	return {
 		...CONTACT_SUPERVISOR_DECLARATION,
 		execute(id, params, signal) {
 			return sendSupervisorRequest(params as ContactSupervisorParams, metadata, signal, id);
 		},
 	};
-	pi.registerTool(tool);
+}
+
+export function registerNativeSupervisorClient(pi: ExtensionAPI, metadata: ChildSupervisorMetadata | undefined): void {
+	if (!metadata || hasTool(pi, CONTACT_SUPERVISOR_TOOL_NAME)) return;
+	pi.registerTool(createNativeSupervisorTool(metadata));
 }
 
 function parseRequestFile(file: string, channelDir: string): PendingSupervisorRequest | undefined {
@@ -517,9 +520,9 @@ function requestRunInactive(request: SupervisorRequest, state: SubagentState): b
 
 	const asyncJob = state.asyncJobs.get(request.runId);
 	if (!asyncJob) return false;
-	if (asyncJob.status === "complete" || asyncJob.status === "failed" || asyncJob.status === "paused") return true;
+	if (asyncJob.status === "complete" || asyncJob.status === "failed" || asyncJob.status === "paused" || asyncJob.status === "stopped" || asyncJob.status === "rejected") return true;
 	const stepStatus = asyncJob.steps?.[request.childIndex]?.status;
-	return stepStatus === "complete" || stepStatus === "completed" || stepStatus === "failed" || stepStatus === "paused";
+	return stepStatus === "complete" || stepStatus === "completed" || stepStatus === "failed" || stepStatus === "paused" || stepStatus === "stopped" || stepStatus === "rejected";
 }
 
 function requestLifecycle(request: PendingSupervisorRequest, state: SubagentState, now: number, runState: SubagentState): SupervisorRequestLifecycle {

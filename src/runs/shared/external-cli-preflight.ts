@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { resolveNodeExecutable } from "../../shared/node-executable.ts";
 
 const MAX_PROBE_OUTPUT_BYTES = 256 * 1024;
-const MAX_PROBE_TIMEOUT_MS = 5_000;
+const MAX_PROBE_TIMEOUT_MS = 15_000;
 const MAX_REMOTE_PROBE_TIMEOUT_MS = 15_000;
 const MAX_CACHE_ENTRIES = 64;
 const MAX_AVAILABILITY_REASON_LENGTH = 256;
@@ -18,7 +18,7 @@ export interface ExternalCliPreflightSpec {
 	evidenceArgs?: readonly string[];
 	evidenceLabel?: string;
 	probeTimeoutMs?: number;
-	/** Remote probes include SSH handshakes; values may only narrow the code-owned remote ceiling. */
+	/** probeTimeoutMs may only narrow the code-owned ceiling. */
 	remote?: boolean;
 	validate?: (result: ExternalCliPreflightResult) => void;
 }
@@ -69,7 +69,7 @@ function resolveBinary(command: string, env: NodeJS.ProcessEnv, platform: NodeJS
 	throw new Error(`External CLI binary '${command}' was not found on PATH.`);
 }
 
-/** Resolve only the configured command; unlike preflight, this never starts a child process. */
+/** Passive binary lookup is not evidence of authentication or launch readiness. */
 export function resolveExternalCliBinaryAvailability(command: string, env: NodeJS.ProcessEnv): ExternalCliBinaryAvailability {
 	try {
 		resolveBinary(command, env);
@@ -119,8 +119,42 @@ export function resolveExternalCliSpawn(command: string, args: readonly string[]
 }
 
 function probeWithTimeout(binaryPath: string, args: readonly string[], env: NodeJS.ProcessEnv, label: string, timeoutMs: number, cwd?: string): string {
+	// A cold CLI start can exceed the probe ceiling on its first run. Retry once with the
+	// same bound instead of widening the ceiling, so a slow binary is not mistaken for a bad one.
+	let result = probeOnce(binaryPath, args, env, timeoutMs, cwd);
+	if (result.error && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
+		result = probeOnce(binaryPath, args, env, timeoutMs, cwd);
+	}
+	if (result.error) {
+		const timedOut = (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT";
+		throw new Error(
+			timedOut
+				? `External CLI ${label} preflight timed out after ${timeoutMs}ms.`
+				: `External CLI ${label} preflight failed: ${result.error.message}`,
+			{ cause: result.error },
+		);
+	}
+	if (result.status !== 0) throw new Error(`External CLI ${label} preflight exited with code ${result.status}: ${(result.stderr || result.stdout).trim()}`);
+	return result.stdout.trim();
+}
+
+/** Bounded child probe with SIGKILL cleanup; shares the preflight timeout ceiling and retry policy. */
+export function probeExternalCliStdout(
+	command: string,
+	args: readonly string[],
+	env: NodeJS.ProcessEnv,
+	label: string,
+	options?: { probeTimeoutMs?: number; remote?: boolean; cwd?: string },
+): string {
+	const binaryPath = resolveBinary(command, env);
+	const ceiling = options?.remote === true ? MAX_REMOTE_PROBE_TIMEOUT_MS : MAX_PROBE_TIMEOUT_MS;
+	const probeTimeoutMs = narrowPositiveInteger(options?.probeTimeoutMs, ceiling, "probeTimeoutMs");
+	return probeWithTimeout(binaryPath, args, env, label, probeTimeoutMs, options?.cwd);
+}
+
+function probeOnce(binaryPath: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number, cwd?: string) {
 	const launch = resolveExternalCliSpawn(binaryPath, args, env);
-	const result = spawnSync(launch.command, launch.args, {
+	return spawnSync(launch.command, launch.args, {
 		cwd,
 		env,
 		encoding: "utf-8",
@@ -129,9 +163,6 @@ function probeWithTimeout(binaryPath: string, args: readonly string[], env: Node
 		timeout: timeoutMs,
 		windowsHide: true,
 	});
-	if (result.error) throw new Error(`External CLI ${label} preflight failed: ${result.error.message}`, { cause: result.error });
-	if (result.status !== 0) throw new Error(`External CLI ${label} preflight exited with code ${result.status}: ${(result.stderr || result.stdout).trim()}`);
-	return result.stdout.trim();
 }
 
 function narrowPositiveInteger(value: number | undefined, ceiling: number, label: string): number {

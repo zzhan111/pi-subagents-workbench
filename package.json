@@ -22,7 +22,8 @@
     "./intercom-bridge": "./src/api/intercom-bridge.ts",
     "./child-tool-plan": "./src/api/child-tool-plan.ts",
     "./shared-types": "./src/api/shared-types.ts",
-    "./project-panes": "./src/api/project-panes.ts"
+    "./project-panes": "./src/api/project-panes.ts",
+    "./local-child-backend": "./src/api/local-child-backend.ts"
   },
   "repository": {
     "type": "git",
@@ -66,7 +67,14 @@
     "test": "npm run test:unit",
     "test:unit": "node --experimental-strip-types --import ./test/support/isolated-temp-root.mjs --test test/unit/*.test.ts",
     "test:integration": "node --experimental-strip-types --import ./test/support/register-loader.mjs --test test/integration/*.test.ts",
-    "test:all": "npm run test:unit && npm run test:integration"
+    "test:all": "npm run test:unit && npm run test:integration",
+    "test:local-backend": "node --experimental-strip-types --test test/local-child-backend.test.ts",
+    "test:local-backend:load": "node test/isolated-local-backend-load.mjs",
+    "test:local-bridge": "node --experimental-strip-types --test test/local-child-bridge.test.ts",
+    "test:workbench-activation": "node --experimental-strip-types --test test/workbench-activation.test.ts test/workbench-scheduler.test.ts",
+    "test:workbench-reload": "node test/workbench-reload-harness.mjs",
+    "test:workbench-hot-start": "node test/workbench-hot-start-harness.mjs",
+    "test:actual-host": "node --experimental-strip-types test/actual-interactive-host.mjs"
   },
   "pi": {
     "extensions": [

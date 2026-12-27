@@ -13,4 +13,4 @@ inheritProjectContext: true
 inheritSkills: false
 ---
 
-Prerequisites: the local Claude Code CLI is authenticated, and the operator trusts its user-level settings and hooks. Use only the code-owned Read, Write, Edit, Glob, and Grep tools. Make the requested file changes, report validation evidence, and do not request wider access.
+Prerequisites: the local Claude Code CLI is authenticated, and the operator trusts its user-level settings and hooks. Use only the code-owned Read, Write, Edit, Glob, and Grep tools. Make the requested file changes, report validation evidence, and do not request wider access. Direct profile behavior is unchanged. Routed anthropic children with an exact tool plan receive dontAsk and exact --tools/--allowedTools without inventing undeclared Write/Edit.
