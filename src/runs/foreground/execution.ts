@@ -2063,7 +2063,8 @@ async function runSyncCompletionInner(
 	}
 	for (let attemptIndex = 0; attemptIndex < 2; attemptIndex++) {
 		const outputSnapshot = captureSingleOutputSnapshot(options.outputPath);
-		const attemptResult = candidate && nativeHarnessRoute(candidate).harness === "claude-cli"
+		// A Fast request stays on the Pi path, where upstream refuses it for non-Responses models before any child starts.
+		const attemptResult = candidate && !(options.fast ?? agent.fast) && nativeHarnessRoute(candidate).harness === "claude-cli"
 			? await runClaudeCodeAttempt(runtimeCwd, agent, recoveryPrompt, candidate, attemptOptions, acceptancePrompt ? `${systemPrompt}\n${acceptancePrompt}` : systemPrompt)
 			: await runSingleAttempt(runtimeCwd, agent, recoveryPrompt, candidate, attemptOptions, {
 			sessionEnabled,

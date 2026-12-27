@@ -115,12 +115,16 @@ describe("Codex exec adapter", () => {
 		assert.equal(fs.existsSync(finalPath), false);
 	});
 
-	it("rejects duplicate terminal events and oversized final-message artifacts", () => {
+	it("ignores trailing lifecycle events, fails on a trailing failure, and rejects oversized final-message artifacts", () => {
 		const dir = tempDir();
 		const finalPath = path.join(dir, "final.txt");
+		// Workbench fork: real CLIs emit lifecycle events after the terminal one; only a trailing failure counts.
+		const trailingFailure = createCodexExecJsonlParser(path.join(dir, "unused.txt"));
+		trailingFailure.parseLine('{"type":"turn.completed"}');
+		assert.equal(trailingFailure.parseLine('{"type":"turn.failed","error":{"message":"late failure"}}').phase, "failed");
 		const duplicate = createCodexExecJsonlParser(finalPath);
 		duplicate.parseLine('{"type":"turn.completed"}');
-		assert.throws(() => duplicate.parseLine('{"type":"turn.completed"}'), /after its terminal state/);
+		assert.doesNotThrow(() => duplicate.parseLine('{"type":"turn.completed"}'));
 		fs.writeFileSync(finalPath, "x".repeat(1024 * 1024 + 1));
 		assert.throws(() => duplicate.finish(), /artifact exceeded/);
 	});

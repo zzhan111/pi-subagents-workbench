@@ -13,7 +13,7 @@ process.env.PI_CODING_AGENT_DIR = scratch;
 await import("../runner-peer-preload.mjs");
 const { buildInProcessChildLaunch, createReportedChildSessionInput, canonicalChildOwner } = await import("../src/runs/shared/child-launch.ts");
 const { materializeCanonicalChild } = await import("../src/runs/shared/canonical-child-launch.ts");
-const { captureProviderContract, verifyProviderContract, dataOnly } = await import("../native-host/provider-contract.ts");
+const { captureProviderContract, dataOnly } = await import("../native-host/provider-contract.ts");
 const sdk = await import(pathToFileURL(peerPaths["@earendil-works/pi-coding-agent"]).href);
 const watchdog = [], errors = [];
 const built = buildInProcessChildLaunch({
@@ -71,7 +71,9 @@ assert.deepEqual(projected.unportedProviders, ["cursor"]);
 assert.ok(!projected.configs.some(([id]) => id === "cursor"));
 assert.equal(projected.modelRef, contract.modelRef);
 const { default: productionSession } = await import("../native-host/production-session.ts");
-for (const scenario of ["executable-unrelated", "data-only-unrelated", "data-only-selected", "executable-selected"]) {
+// Workbench fork on 0.91: upstream removed the LLM completion arbiter, so a runner child no longer
+// retains completion model services after shutdown. Dispose is plain and captures nothing.
+{
 	const runner = buildInProcessChildLaunch({
 		cwd: scratch, host: "runner", sessionEnabled: false, model: "openai/gpt-6.1-sol",
 		childAgentName: "poteto-agent", childIndex: 0, runId: "literal-runner", parentSessionId: "literal-runner-owner",
@@ -85,42 +87,20 @@ for (const scenario of ["executable-unrelated", "data-only-unrelated", "data-onl
 		flushCaptures: async () => {},
 	}, {
 		async create(launch) {
+			assert.equal(launch.hooks.some(({ name }) => name === "pi-subagents:completion-intent"), false);
 			const registry = launch.parentProviderRegistry;
-			launch.hooks.find(({ name }) => name === "pi-subagents:completion-intent").factory({ on(event, handler) {
-				assert.equal(event, "session_start");
-				handler({}, { model: registry.find("openai", "gpt-6.1-sol"), modelRegistry: registry, sessionManager: { getSessionId: () => "literal-runner-session" } });
-			} });
 			return { async dispose() {
 				events.push("disposed");
-				registry.registerProvider(scenario.endsWith("-selected") ? "openai" : "cursor", {
-					api: "openai-responses", baseUrl: "https://completion.fixture.invalid",
-					...(scenario.startsWith("executable-") ? { streamSimple() { throw new Error("must not execute"); } } : {}),
-				});
-				if (scenario === "executable-unrelated") {
-					const unported = await captureProviderContract(registry, "openai/gpt-6.1-sol");
-					assert.deepEqual(unported.unportedProviders, ["cursor"]);
-					assert.ok(!unported.configs.some(([id]) => id === "cursor"));
-				}
+				registry.registerProvider("cursor", { api: "openai-responses", baseUrl: "https://completion.fixture.invalid", streamSimple() { throw new Error("must not execute"); } });
+				const unported = await captureProviderContract(registry, "openai/gpt-6.1-sol");
+				assert.deepEqual(unported.unportedProviders, ["cursor"]);
+				assert.ok(!unported.configs.some(([id]) => id === "cursor"));
 			} };
 		},
 	});
-	if (scenario === "executable-selected") {
-		await assert.rejects(child.dispose(), /Executable registered provider/u);
-		assert.deepEqual(events, ["disposed"]);
-		assert.deepEqual(captures, []);
-	} else {
-		await child.dispose(); await child.dispose();
-		assert.deepEqual(events, ["disposed", "completion-services"]);
-		assert.equal(captures[0].sessionId, "literal-runner-session");
-		assert.equal(captures[0].providers.modelRef, "openai/gpt-6.1-sol");
-		assert.deepEqual(captures[0].providers.configs.map(([id]) => id), scenario === "data-only-selected" ? ["openai"] : []);
-		const retained = await verifyProviderContract(captures[0].providers, false);
-		const model = retained.find("openai", "gpt-6.1-sol");
-		assert.equal(model.provider, "openai");
-		assert.equal(model.id, "gpt-6.1-sol");
-		assert.equal((await retained.getApiKeyAndHeaders(model)).apiKey, "literal-unit-test-key-not-a-credential");
-		if (scenario === "data-only-selected") assert.equal(model.baseUrl, "https://completion.fixture.invalid");
-	}
+	await child.dispose();
+	assert.deepEqual(events, ["disposed"]);
+	assert.deepEqual(captures, []);
 }
 const { createScheduledRunManager } = await import("../src/runs/background/scheduled-runs.ts");
 const timers = new Map();
@@ -150,4 +130,4 @@ scheduler.handleAsyncCompletion({ runId: "literal-scheduled-async", success: tru
 assert.deepEqual([...scheduler.observedCompletionRunIds()], []);
 assert.equal(timers.size, 0);
 scheduler.stop();
-console.log("PASS: canonical captures; completion survives unrelated executable providers and retains selected model/config/auth; selected executable providers reject; shutdown runs once; scheduler suspension fences stale timers and retains active completions. Zero model turns.");
+console.log("PASS: canonical captures; unrelated executable providers are dropped from the contract; a runner child retains no completion services; scheduler suspension fences stale timers and retains active completions. Zero model turns.");

@@ -362,8 +362,7 @@ function rpc(method, params) {
 			{ getChannelDirs: () => ({ dirs: [channelDir] }) },
 		);
 		channel.start();
-		const supervisorTool = parentTools.find((tool) => tool.name === 'subagent_supervisor');
-		assert.ok(supervisorTool, 'parent must register subagent_supervisor');
+		// Upstream 0.91 answers supervisor requests through the channel's parent action, not a parent subagent_supervisor tool.
 
 		const runPromise = runExternalCli({
 			command: bound.command,
@@ -386,7 +385,7 @@ function rpc(method, params) {
 				assert.equal(pending[0].message, 'fake-claude-parent-bridge');
 				assert.equal(pending[0].runId, 'claude-parent-run');
 				assert.equal(pending[0].orchestratorSessionId, 'claude-parent-root');
-				const result = await supervisorTool.execute('parent-reply', {
+				const result = await channel.runParentAction({
 					action: 'reply',
 					replyTo: pending[0].id,
 					message: 'ALLOW-PARENT-TOOL',
@@ -397,7 +396,7 @@ function rpc(method, params) {
 			}
 			await delay(20);
 		}
-		assert.equal(replied, true, 'parent tool must reply through subagent_supervisor handler');
+		assert.equal(replied, true, 'parent must reply through the supervisor channel');
 		const cliResult = await runPromise;
 		assert.equal(cliResult.exitCode, 0, cliResult.error ?? '');
 		assert.equal(cliResult.output, 'ALLOW-PARENT-TOOL');
@@ -434,7 +433,7 @@ printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"
 		assert.equal(fs.existsSync(ownerDir), false, 'failed init cleans supervisor directory when test removes it');
 	}
 
-	console.log(`PASS: claude host launches the CLI, keeps stream-json, renders the pane, cleans up, rejects failed MCP init, fail-closes missing tools, exercises fake Claude→MCP→parent subagent_supervisor→runner result (digest ${createHash('sha256').update(stdout).digest('hex').slice(0, 12)}).`);
+	console.log(`PASS: claude host launches the CLI, keeps stream-json, renders the pane, cleans up, rejects failed MCP init, fail-closes missing tools, exercises fake Claude→MCP→parent supervisor reply→runner result (digest ${createHash('sha256').update(stdout).digest('hex').slice(0, 12)}).`);
 
 } finally {
 	fs.rmSync(root, { recursive: true, force: true });

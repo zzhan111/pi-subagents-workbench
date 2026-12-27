@@ -70,12 +70,12 @@ describe("Cursor Agent adapter", () => {
 		const secretPrompt = "review PRIVATE_HANDOFF_TEXT; echo nope";
 		const { launch, result } = await runFake(workspace, stateDir, 0, secretPrompt);
 		assert.deepEqual(launch.args.slice(1, -1), [
-			"-p", "--output-format", "stream-json", "--mode", "ask", "--sandbox", "enabled",
+			"-p", "--output-format", "stream-json", "--mode", "ask", "--sandbox", "enabled", "--trust",
 			"--workspace", workspace, "--add-dir", path.dirname(launch.promptFilePath),
 		]);
 		assert.match(launch.args.at(-1) ?? "", /handoff\.txt/);
 		assert.equal(launch.args.some((arg) => arg.includes("PRIVATE_HANDOFF_TEXT")), false);
-		assert.equal(launch.args.some((arg) => /--force|--yolo|--auto-review|--approve-mcps|--plugin-dir|--resume|--continue|--worktree|--trust/.test(arg)), false);
+		assert.equal(launch.args.some((arg) => /--force|--yolo|--auto-review|--approve-mcps|--plugin-dir|--resume|--continue|--worktree/.test(arg)), false);
 		assert.equal((CURSOR_AGENT_ENV_ALLOWLIST as readonly string[]).includes("CURSOR_API_ENDPOINT"), false);
 		assert.equal(result.exitCode, 0);
 		assert.equal(result.output, "trusted final result");
@@ -90,11 +90,11 @@ describe("Cursor Agent adapter", () => {
 		const stateDir = tempDir();
 		const { launch, result } = await runFake(workspace, stateDir, 1, "write the requested file", CURSOR_AGENT_WRITER_ADAPTER_ID);
 		assert.deepEqual(launch.args.slice(1, -1), [
-			"-p", "--output-format", "stream-json", "--sandbox", "enabled",
+			"-p", "--output-format", "stream-json", "--sandbox", "enabled", "--trust",
 			"--workspace", workspace, "--add-dir", path.dirname(launch.promptFilePath),
 		]);
 		assert.equal(launch.args.includes("--mode"), false);
-		assert.equal(launch.args.some((arg) => /--force|--yolo|--auto-review|--approve-mcps|--plugin-dir|--resume|--continue|--worktree|--trust/.test(arg)), false);
+		assert.equal(launch.args.some((arg) => /--force|--yolo|--auto-review|--approve-mcps|--plugin-dir|--resume|--continue|--worktree/.test(arg)), false);
 		assert.equal(result.exitCode, 0);
 		assert.equal(result.output, "trusted final result");
 		assert.equal(fs.existsSync(launch.temporaryDirectories[0]!), false);
@@ -141,7 +141,9 @@ describe("Cursor Agent adapter", () => {
 		}
 		const parser = createCursorAgentJsonlParser();
 		parser.parseLine('{"type":"result","subtype":"success","is_error":false,"result":"done"}');
-		assert.throws(() => parser.parseLine('{"type":"assistant"}'), /after its terminal state/);
+		// Workbench fork: trailing lifecycle events after the terminal result are ignored; a trailing error fails the run.
+		assert.equal(parser.parseLine('{"type":"assistant"}').phase, "completed");
+		assert.equal(parser.parseLine('{"type":"error","message":"late failure"}').phase, "failed");
 	});
 
 	it("rejects unsupported versions and incomplete help", () => {
