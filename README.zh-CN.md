@@ -29,7 +29,7 @@
 
 - Anthropic 子代理走 Claude Code 命令行，不走 Pi，工作台外也是。设 `PI_SUBAGENTS_CLAUDE_CLI_ROUTE=0` 可以让它们在工作台外照旧走 Pi；上游的测试环境就这样设，因为那些测试测的是 Pi 这条路。带 Fast 的请求无论如何都走 Pi，所以上游对非 Responses 模型的拒绝照常生效。
 - Codex 和 Cursor 的解析器忽略结束事件之后的生命周期事件；结束后再来的错误仍然算失败。
-- Cursor Agent 启动时带 `--trust`。注意回执里的安全配置仍写着 `workspaceTrust: "existing-required"`。
+- **Cursor 会自动信任工作目录。** Cursor Agent 启动时带 `--trust`，每次运行都直接信任工作目录、不再询问，包括你从没在 Cursor 里信任过的目录。回执里如实记为 `workspaceTrust: "explicit-per-run"`（上游不带 `--trust`，记为 `"existing-required"`）。
 - 本机命令行的预检最长等 15 秒（上游是 5 秒），因为真实的命令行启动慢。
 - Herdr 进程信息里没有 `argv0` 时，用 `argv[0]` 认进程（Herdr 0.9.1 只给 `argv`）。有 `argv0` 时以它为准，和上游一致。原补丁还会拒绝 `argv[0]` 和 `argv0` 不一致的进程，这和上游「`argv` 可能以包装程序开头」的情况冲突，所以分支按上游处理。
 - 设置了 `enableSlashCommands: false` 时，`/workbench` 和 `/workbench-finish` 也不注册；`workbench_finish` 工具照常注册。

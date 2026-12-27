@@ -36,7 +36,7 @@ These parts of the original patch were replaced by upstream 0.91 code:
 
 - Anthropic children run through the Claude Code CLI instead of Pi, also outside the workbench. Set `PI_SUBAGENTS_CLAUDE_CLI_ROUTE=0` to keep them on Pi outside the workbench; upstream's test setup does this, because those tests exercise the Pi path. A Fast request stays on Pi either way, so upstream's refusal for non-Responses models still applies.
 - Codex and Cursor parsers ignore lifecycle events that arrive after the terminal event. A trailing error still fails the run.
-- Cursor Agent is launched with `--trust`. Note that the receipt's safety profile still says `workspaceTrust: "existing-required"`.
+- **Cursor trusts the working directory automatically.** Cursor Agent is launched with `--trust`, so it trusts the workspace for that run without asking, including a directory you have never trusted in Cursor. The receipt says so: `workspaceTrust: "explicit-per-run"` (upstream launches without `--trust` and records `"existing-required"`).
 - Local CLI preflight probes may take up to 15 s (upstream allows 5 s), because real CLIs start slowly.
 - A Herdr process row that has no `argv0` is identified by `argv[0]` (Herdr 0.9.1 sends only `argv`). When `argv0` is present it decides, as upstream does. The original patch also rejected rows whose `argv[0]` differed from `argv0`; that broke upstream's wrapper case, so the fork follows upstream there.
 - With `enableSlashCommands: false`, `/workbench` and `/workbench-finish` are not registered either. The `workbench_finish` tool still is.
