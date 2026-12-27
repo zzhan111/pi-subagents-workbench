@@ -298,9 +298,11 @@ function expandSubagentTools(tools: readonly string[]): string[] {
 
 
 /** Claude CLI cannot inherit Pi defaults at runtime; materialize the routed allowlist here. */
+// Pi's built-in tools, which a Claude Code child maps onto its own. Upstream 0.91 no longer keeps this list here.
+const PI_BUILTIN_TOOL_NAMES = new Set(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"]);
+
 export function resolveClaudeCliToolPlan(
 	plan: PiLaunchToolPlan,
-	hostAvailableBuiltins?: readonly string[],
 ): { tools: string[]; requiredTools: string[] } {
 	if (plan.explicitToolAllowlist) {
 		return {
@@ -310,12 +312,9 @@ export function resolveClaudeCliToolPlan(
 	}
 	const excluded = new Set(plan.excludeTools);
 	const ceiling = plan.capabilityCeiling?.allowedTools;
-	const hostBase =
-		hostAvailableBuiltins !== undefined
-			? hostAvailableBuiltins.filter((tool) => PI_BUILTIN_TOOL_NAMES.has(tool))
-			: plan.effectiveToolAllowlist.length > 0
-				? plan.effectiveToolAllowlist.filter((tool) => PI_BUILTIN_TOOL_NAMES.has(tool))
-				: [...PI_BUILTIN_TOOL_NAMES];
+	const hostBase = plan.effectiveToolAllowlist.length > 0
+		? plan.effectiveToolAllowlist.filter((tool) => PI_BUILTIN_TOOL_NAMES.has(tool))
+		: [...PI_BUILTIN_TOOL_NAMES];
 	const builtins = hostBase.filter(
 		(tool) => !excluded.has(tool) && (ceiling === undefined || ceiling.includes(tool)),
 	);

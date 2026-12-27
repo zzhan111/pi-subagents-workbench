@@ -374,11 +374,9 @@ async function runClaudeCodeAttempt(
 			tools: agent.tools,
 			excludeTools: agent.excludeTools,
 			cwd,
-			model,
 			capabilityCeiling: options.capabilityCeiling,
-			hostAvailableBuiltins: options.hostAvailableBuiltins,
 		});
-		const routed = resolveClaudeCliToolPlan(plan, options.hostAvailableBuiltins);
+		const routed = resolveClaudeCliToolPlan(plan);
 		const access = nativeHarnessAccess(plan.explicitToolAllowlist ? plan.effectiveToolAllowlist : undefined, {
 			excludeTools: plan.excludeTools,
 			capabilityCeiling: plan.capabilityCeiling,

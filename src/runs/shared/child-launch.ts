@@ -159,7 +159,7 @@ export function createReportedChildSessionInput(launch: InProcessChildLaunch, tr
 	return session;
 }
 
-interface CanonicalOwner { descriptor(): CanonicalChildDescriptor; receive(record: OwnerRecord): void; retainCompletionIntentContext(context: ArbiterModelContext): void }
+interface CanonicalOwner { descriptor(): CanonicalChildDescriptor; receive(record: OwnerRecord): void }
 const canonicalOwners = new WeakMap<ChildSessionLaunch, CanonicalOwner>();
 
 function registerCanonicalChildOwner(launch: ChildSessionLaunch, runner: boolean, captured: ReturnType<typeof createCapturedChildHooks>): void {
@@ -170,7 +170,6 @@ function registerCanonicalChildOwner(launch: ChildSessionLaunch, runner: boolean
 	const { toolDiagnostic: _diagnostic, runtimeAcknowledgements: _acks, watchdogStatus: _watchdog, runtimeState: _state, holdFinalDrain: _held, hasPendingSupervisorRequest: _pending, structuredOutput, ...data } = runtime;
 	const runtimeData = { ...data, ...(structuredOutput ? { structuredOutput: { schema: structuredOutput.schema, acceptanceReport: structuredOutput.acceptanceReport } } : {}) };
 	canonicalOwners.set(launch, {
-		retainCompletionIntentContext: captured.retainCompletionIntentContext,
 		descriptor() {
 			if (launch.hooks !== hooks || hooks.length !== factories.length || factories.some((factory, index) => hooks[index]?.factory !== factory) || launch.runtime !== runtime || launch.onExtensionError !== reporting) throw new Error("Canonical launch hooks/runtime/reporting changed after construction.");
 			const { hooks: _hooks, runtime: _runtime, parentProviderRegistry: _providers, onExtensionError: _error, ...session } = launch;

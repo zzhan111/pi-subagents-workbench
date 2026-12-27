@@ -50,7 +50,7 @@ function processStillOwned(pid: number, start: string | undefined): boolean {
 }
 const entry = fileURLToPath(new URL("./cli-runner-entry.mjs", import.meta.url));
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-const startTime = (pid: number) => fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ")[19];
+const startTime = (pid: number) => fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]!.split(" ")[19]!;
 export function environmentDigest(adapter: NativeCliAdapter) {
 	const family = NATIVE_MCP_PROFILES[adapter].family;
 	const familyKeys = family === "cursor"
@@ -68,7 +68,7 @@ export function environmentDigest(adapter: NativeCliAdapter) {
 }
 function privateJson(file: string) {
 	const stat = fs.lstatSync(file);
-	if (!stat.isFile() || stat.uid !== process.getuid() || stat.mode & 0o077 || stat.size > 2 * 1024 * 1024 || fs.realpathSync(file) !== file) throw new Error("Invalid native CLI owner file.");
+	if (!stat.isFile() || stat.uid !== process.getuid!() || stat.mode & 0o077 || stat.size > 2 * 1024 * 1024 || fs.realpathSync(file) !== file) throw new Error("Invalid native CLI owner file.");
 	return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 function cursorConfig(input: Pick<Input, "asyncDir" | "environment" | "args">, ownerPath: string) {
@@ -79,7 +79,7 @@ function cursorConfig(input: Pick<Input, "asyncDir" | "environment" | "args">, o
 	const plugin = input.args?.indexOf("--plugin-dir") ?? -1;
 	if (plugin < 0 || input.args![plugin + 1] !== path.join(path.dirname(ownerPath), CURSOR_SUPERVISOR_PLUGIN) || input.args!.filter(arg => arg === "--plugin-dir").length !== 1) throw new Error("Native Cursor plugin is not run-owned.");
 	const stat = fs.lstatSync(home);
-	if (!stat.isDirectory() || stat.uid !== process.getuid() || stat.mode & 0o077 || fs.realpathSync(home) !== home) throw new Error("Native Cursor configuration is not privately owned.");
+	if (!stat.isDirectory() || stat.uid !== process.getuid!() || stat.mode & 0o077 || fs.realpathSync(home) !== home) throw new Error("Native Cursor configuration is not privately owned.");
 	return home;
 }
 export async function serveNativeCli(descriptorPath: string) {
@@ -126,7 +126,7 @@ export async function serveNativeCli(descriptorPath: string) {
 					}
 					return resolveClaudeCodeLaunch({ adapter: descriptor.adapter, command: descriptor.input.command, ...(supervisor ? { supervisor: true } : {}) });
 				})()
-				: resolveCodexExecLaunch({ adapter: descriptor.adapter, command: descriptor.input.command, asyncDir: descriptor.input.asyncDir!, stepIndex: descriptor.input.stepIndex! });
+				: resolveCodexExecLaunch({ adapter: descriptor.adapter as "codex-exec" | "codex-exec-writer", command: descriptor.input.command, asyncDir: descriptor.input.asyncDir!, stepIndex: descriptor.input.stepIndex! });
 	let cliPid: number | undefined;
 	let cliStart: string | undefined;
 	const captureProof = () => {
@@ -261,7 +261,7 @@ export async function runNativeCli(input: Input, adapter: NativeCliAdapter, invo
 		while (!fs.existsSync(path.join(dir, "result.json"))) {
 			update();
 			if (fs.existsSync(path.join(dir, "error.json"))) throw new Error(privateJson(path.join(dir, "error.json")).message);
-			if (!alive(record.pid)) throw new Error("Native CLI host exited without a terminal result.");
+			if (!alive(record.pid!)) throw new Error("Native CLI host exited without a terminal result.");
 			await new Promise(resolve => setTimeout(resolve, 100));
 		}
 		update();
@@ -269,7 +269,7 @@ export async function runNativeCli(input: Input, adapter: NativeCliAdapter, invo
 		const thread = path.join(dir, "thread.json");
 		if (fs.existsSync(thread)) { const value = privateJson(thread); record.threadId = value.threadId; if (profile.family === "cursor" && typeof value.model === "string") record.observedModel = value.model; }
 		const deadline = Date.now() + 10000;
-		while (alive(record.pid)) { if (Date.now() > deadline) throw new Error("Native CLI host remains alive; pane retained."); await pause(); }
+		while (alive(record.pid!)) { if (Date.now() > deadline) throw new Error("Native CLI host remains alive; pane retained."); await pause(); }
 		const cliPid = result.externalProcess.pid;
 		const cliIdentity = record.cliStart ?? (() => {
 			try {

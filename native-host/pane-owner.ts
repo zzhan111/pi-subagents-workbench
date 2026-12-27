@@ -1,7 +1,7 @@
 import { appendFileSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { nativeInstanceState, type NativeBlocker, type NativeInspection } from "../src/runs/shared/native-workbench.ts";
-import { withHerdrPaneAllocationLock } from "../src/runs/shared/herdr-placed-run.ts";
+import { withHerdrPaneAllocationLock } from "../src/runs/shared/placement-host.ts";
 import { herdr, planGrid, reconcile, recoveryScratch, type Snapshot } from "./pane-grid.ts";
 
 export { herdr } from "./pane-grid.ts";
@@ -198,7 +198,7 @@ export function inspectOwnedState(directory: string, signal: AbortSignal): Nativ
 			}
 			let live = false;
 			let contradiction: string | undefined;
-			for (const [pidKey, startKey] of [["pid", "pidStart"], ["shellPid", "shellStart"], ["cliPid", "cliStart"]]) {
+			for (const [pidKey, startKey] of [["pid", "pidStart"], ["shellPid", "shellStart"], ["cliPid", "cliStart"]] as const) {
 				if (identity[pidKey] === undefined) continue;
 				const pid = identity[pidKey];
 				if (!Number.isSafeInteger(pid) || pid <= 0 || (identity[startKey] !== undefined && typeof identity[startKey] !== "string")) {

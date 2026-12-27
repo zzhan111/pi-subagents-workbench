@@ -122,7 +122,7 @@ export function describeNativeCliSupervisor(runner: ExternalCliRunnerStatus, bin
 			return {
 				...runner,
 				supervisorBinding: binding,
-				safety: claudeSafetyFromArgs(runner.adapter.id, runner.args),
+				safety: claudeSafetyFromArgs(runner.adapter.id as "claude-code" | "claude-code-writer", runner.args),
 				capabilities: { ...runner.capabilities, supervisor: "unsupported" },
 				unsupportedReasons: {
 					...runner.unsupportedReasons,
@@ -133,7 +133,7 @@ export function describeNativeCliSupervisor(runner: ExternalCliRunnerStatus, bin
 		return {
 			...runner,
 			supervisorBinding: binding,
-			safety: claudeSafetyFromArgs(runner.adapter.id, runner.args),
+			safety: claudeSafetyFromArgs(runner.adapter.id as "claude-code" | "claude-code-writer", runner.args),
 			capabilities: { ...runner.capabilities, supervisor: "native-mcp" },
 			unsupportedReasons: { ...runner.unsupportedReasons, supervisor: "" },
 		};

@@ -138,7 +138,7 @@ export function bindNativeCliSupervisor<L extends Launch>(
 	const { model: _model, ...ownerMetadata } = metadata;
 	fs.mkdirSync(metadata.channelDir, { recursive: true, mode: 0o700 });
 	const stat = fs.lstatSync(metadata.channelDir);
-	if (!stat.isDirectory() || stat.uid !== process.getuid() || stat.mode & 0o077 || fs.realpathSync(metadata.channelDir) !== metadata.channelDir) throw new Error("Native CLI supervisor channel is not privately owned.");
+	if (!stat.isDirectory() || stat.uid !== process.getuid!() || stat.mode & 0o077 || fs.realpathSync(metadata.channelDir) !== metadata.channelDir) throw new Error("Native CLI supervisor channel is not privately owned.");
 	ensureSupervisorChannelDir(metadata.channelDir);
 	const directory = fs.mkdtempSync(path.join(asyncDir, `native-supervisor-${metadata.childIndex}-`));
 	try {

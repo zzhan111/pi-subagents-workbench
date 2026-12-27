@@ -21,7 +21,7 @@ export function materializeCanonicalChild(descriptor: CanonicalChildDescriptor, 
 		watchdogStatus: (value) => send({ kind: "watchdog", value }),
 		...(structuredOutput ? { structuredOutput: { ...structuredOutput, capture: (value: unknown, acceptanceReport: unknown) => send({ kind: "structured", value, acceptanceReport }) } } : {}),
 	};
-	const captured = createCapturedChildHooks(runtime, descriptor.runner, send);
+	const captured = createCapturedChildHooks(runtime, send);
 	return {
 		launch: { ...descriptor.session, runtime, hooks: captured.hooks, onExtensionError: (value: ChildSessionExtensionError) => send({ kind: "extension-error", value: { ...value, error: value.error instanceof Error ? value.error.message : String(value.error) } }) },
 		captured,

@@ -29,7 +29,7 @@ export function createCursorPolicy(input: { ownerPath: string; command: string; 
 	if (!path.isAbsolute(xdg) || !path.isAbsolute(cache)) throw new Error("Cursor credential/cache directories must be absolute.");
 	if (!process.env.CURSOR_API_KEY) {
 		const auth = fs.lstatSync(path.join(xdg, "cursor", "auth.json"));
-		if (!auth.isFile() || auth.uid !== process.getuid() || auth.mode & 0o077) throw new Error("Native Cursor requires an existing private file login or CURSOR_API_KEY.");
+		if (!auth.isFile() || auth.uid !== process.getuid!() || auth.mode & 0o077) throw new Error("Native Cursor requires an existing private file login or CURSOR_API_KEY.");
 	}
 	const source = process.env.CURSOR_CONFIG_DIR ?? (process.env.XDG_CONFIG_HOME ? path.join(xdg, "cursor") : path.join(originalHome, ".cursor"));
 	for (const file of [path.join(originalHome, ".cursor", "mcp.json"), path.join(source, "mcp.json")]) {

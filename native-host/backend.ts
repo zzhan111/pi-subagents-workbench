@@ -51,18 +51,10 @@ export default function nativeBackend(): LocalChildBackend {
 			let dispatchAttempted = false;
 			let session: ChildSession | undefined;
 			const canonical = canonicalChildOwner(input.launch);
-			let completionServices: Promise<void> | undefined;
 			const owner = await createLocalChildBridgeOwner(input.invocation, {
 				modelId: data.providers.modelRef, data,
 				receiveCapture: (value) => {
-					const capture = value as { kind: string; sessionId?: string; providers?: ProviderContract };
-					if (capture.kind === "completion-services") {
-						if (!data.descriptor.runner || completionServices || !capture.providers || capture.providers.modelRef !== data.providers.modelRef || !capture.sessionId || capture.sessionId !== record?.sessionId) throw new Error("Invalid retained completion services.");
-						completionServices = verifyProviderContract(capture.providers, false).then((modelRegistry) => {
-							canonical.retainCompletionIntentContext({ model: nativeModel(modelRegistry, capture.providers!.modelRef), modelRegistry, sessionId: capture.sessionId });
-						});
-						void completionServices.catch(() => {});
-					} else canonical.receive(value as OwnerRecord);
+					canonical.receive(value as OwnerRecord);
 					if (process.env.PI_NATIVE_CHILD_EVIDENCE) {
 						const stripSecrets = (entry: unknown): unknown => {
 							if (!entry || typeof entry !== "object") return entry;
@@ -120,9 +112,7 @@ export default function nativeBackend(): LocalChildBackend {
 				child.settle = async () => { await settle(); record!.state = "settled"; log(record!); };
 				const dispose = child.dispose.bind(child);
 				let disposal: Promise<void> | undefined;
-				child.dispose = () => disposal ??= dispose().then(async () => {
-					if (data.descriptor.runner && !completionServices) throw new Error("Native runner omitted retained completion services.");
-					await completionServices;
+				child.dispose = () => disposal ??= dispose().then(() => {
 					live.delete(child);
 				});
 				live.add(child);

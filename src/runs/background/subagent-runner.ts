@@ -134,7 +134,7 @@ import {
 	type WorktreeSetup,
 	worktreeSetupHookConfig,
 } from "../shared/worktree.ts";
-import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking, THINKING_LEVELS } from "../../shared/model-info.ts";
+import { findModelInfo, qualifyModelWithProvider, resolveEffectiveThinking, splitKnownThinkingSuffix, THINKING_LEVELS } from "../../shared/model-info.ts";
 import { assertThinkingWithinCeiling } from "../../shared/thinking-ceiling.ts";
 import { resolveLaunchBinding } from "../../shared/launch-contract.ts";
 import { writeInitialProgressFile } from "../../shared/settings.ts";
@@ -1055,7 +1055,7 @@ export async function runSingleStepInner(
 					: step.runner.adapter === "deepseek-dsh" || step.runner.adapter === "deepseek-dsh-writer"
 						? resolveDeepSeekDshLaunch({ adapter: step.runner.adapter, command: step.runner.command, cwd: externalCwd, asyncDir: path.dirname(ctx.outputFile), stepIndex: ctx.flatIndex, model: modelPassthrough ?? (() => { throw new Error("DeepSeek dsh launch requires an exact model id; refusing before pane allocation."); })() })
 				: undefined;
-		let boundNative: ReturnType<NonNullable<typeof nativeBridge>["bindNativeCliSupervisor"]> | undefined;
+		let boundNative: ReturnType<typeof import("../../../native-host/cli-launch.ts").bindNativeCliSupervisor<NonNullable<typeof adapterLaunch>>> | undefined;
 		const asyncRoot = path.dirname(ctx.outputFile);
 		const removeRunOwnedExternalDirs = () => {
 			// Bind failures clean their exact supervisor directory themselves. Never scan by

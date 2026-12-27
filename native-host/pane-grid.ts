@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 export function herdr(...args: string[]) {
 	const output = execFileSync(process.env.HERDR_BIN_PATH ?? "herdr", args, { encoding: "utf8", timeout: 10000 });
 	if (!output.trim()) {
-		if (["report-metadata", "report-agent", "run", "close"].includes(args[1])) return {};
+		if (["report-metadata", "report-agent", "run", "close"].includes(args[1]!)) return {};
 		throw new Error(`Herdr returned no JSON for ${args.slice(0, 2).join(" ")}.`);
 	}
 	const reply = JSON.parse(output);
@@ -70,12 +70,12 @@ export function planGrid(area: Rect, main: string, children: readonly string[]):
 		y += height;
 	}
 	function column(col: number, row: number): Tree {
-		const first: Tree = { type: "pane", pane_id: children[row * cols + col] };
-		return row === rows - 1 ? first : { type: "split", direction: "down", ratio: heights[row] / heights.slice(row).reduce((a, b) => a + b, 0), first, second: column(col, row + 1) };
+		const first: Tree = { type: "pane", pane_id: children[row * cols + col]! };
+		return row === rows - 1 ? first : { type: "split", direction: "down", ratio: heights[row]! / heights.slice(row).reduce((a, b) => a + b, 0), first, second: column(col, row + 1) };
 	}
 	function columns(col: number): Tree {
 		const first = column(col, 0);
-		return col === cols - 1 ? first : { type: "split", direction: "right", ratio: widths[col] / widths.slice(col).reduce((a, b) => a + b, 0), first, second: columns(col + 1) };
+		return col === cols - 1 ? first : { type: "split", direction: "right", ratio: widths[col]! / widths.slice(col).reduce((a, b) => a + b, 0), first, second: columns(col + 1) };
 	}
 	const root: Tree = { type: "split", direction: "right", ratio: mainWidth / area.width, first: { type: "pane", pane_id: main }, second: columns(0) };
 	const ratios: GridPlan["ratios"] = [];
@@ -104,7 +104,7 @@ export function verifyGeometry(snapshot: Snapshot, main: string, children: reado
 	if (snapshot.panes.length !== children.length + 1 || new Set(snapshot.panes.map(p => p.pane_id)).size !== snapshot.panes.length) throw new Error("Native grid geometry membership changed.");
 	const childRects = children.map((id, i) => {
 		const actual = snapshot.panes.find(p => p.pane_id === id)?.rect, target = plan.cells[i];
-		if (!actual || actual.x < rect.x + rect.width || ["x", "y", "width", "height"].some(k => Math.abs(actual[k as keyof Rect] - target[k as keyof Rect]) > 1)) throw new Error(`Native child ${id} geometry differs from its target.`);
+		if (!actual || actual.x < rect.x + rect.width || ["x", "y", "width", "height"].some(k => Math.abs(actual[k as keyof Rect] - target![k as keyof Rect]) > 1)) throw new Error(`Native child ${id} geometry differs from its target.`);
 		return actual;
 	});
 	for (const dimension of ["width", "height"] as const) {
@@ -114,7 +114,7 @@ export function verifyGeometry(snapshot: Snapshot, main: string, children: reado
 	const all = [rect, ...childRects];
 	for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
 		const a = all[i], b = all[j];
-		if (a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height) throw new Error("Native grid rectangles overlap.");
+		if (a!.x < b!.x + b!.width && b!.x < a!.x + a!.width && a!.y < b!.y + b!.height && b!.y < a!.y + a!.height) throw new Error("Native grid rectangles overlap.");
 	}
 }
 function journalPath(tab: string): string | undefined {
@@ -167,12 +167,12 @@ export async function reconcile(tab: string, main: string, children: readonly st
 		for (const child of children) io.command("pane", "move", child, "--tab", scratch.tab_id, "--split", "right", "--target-pane", scratch.pane_id, "--no-focus");
 		for (let i = 0; i < children.length; i++) {
 			const row = Math.floor(i / plan.cols), col = i % plan.cols;
-			const target = i === 0 ? main : row === 0 ? children[i - 1] : children[i - plan.cols];
+			const target = i === 0 ? main : row === 0 ? children[i - 1]! : children[i - plan.cols]!;
 			const direction = row === 0 ? "right" : "down";
 			const ratio = i === 0 ? Math.ceil(snapshot.area.width / 2) / snapshot.area.width : row === 0
-				? plan.cells[i - 1].width / plan.cells.slice(i - 1, plan.cols).reduce((n, r) => n + r.width, 0)
-				: plan.cells[i - plan.cols].height / (snapshot.area.y + snapshot.area.height - plan.cells[i - plan.cols].y);
-			io.command("pane", "move", children[i], "--tab", tab, "--split", direction, "--target-pane", target, "--ratio", String(ratio), "--no-focus");
+				? plan.cells[i - 1]!.width / plan.cells.slice(i - 1, plan.cols).reduce((n, r) => n + r.width, 0)
+				: plan.cells[i - plan.cols]!.height / (snapshot.area.y + snapshot.area.height - plan.cells[i - plan.cols]!.y);
+			io.command("pane", "move", children[i]!, "--tab", tab, "--split", direction, "--target-pane", target, "--ratio", String(ratio), "--no-focus");
 		}
 	}
 	for (const { path, ratio } of plan.ratios) await io.rpc("layout.set_split_ratio", { tab_id: tab, path, ratio });

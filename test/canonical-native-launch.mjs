@@ -27,10 +27,6 @@ const built = buildInProcessChildLaunch({
 });
 const launch = createReportedChildSessionInput(built, { writeStderrLine: (value) => errors.push(value) });
 const owner = canonicalChildOwner(launch);
-const retainedServices = { model: { provider: "openai-codex", id: "gpt-6.1-sol" }, modelRegistry: { retained: true }, sessionId: "literal-retained-child-session" };
-owner.retainCompletionIntentContext(retainedServices);
-assert.equal(built.capture.completionIntentContext(), retainedServices);
-assert.equal(built.capture.completionIntentContext().sessionId, "literal-retained-child-session");
 const descriptor = JSON.parse(JSON.stringify(dataOnly(owner.descriptor())));
 assert.equal(descriptor.runtime.orchestratorSessionId, "original-owner");
 assert.equal(descriptor.runtime.orchestratorTarget, "original-supervisor");

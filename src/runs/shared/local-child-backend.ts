@@ -60,6 +60,7 @@ export function createLocalBackendChildSessionFactory(fallback: ChildSessionFact
 	let closing = false;
 	const pending = new Set<Promise<ChildSession>>();
 	const live = new Map<string, ChildSession>();
+	const parents = new Map<ChildSession, string | undefined>();
 	let disposal: Promise<void> | undefined;
 	let backendDisposal: Promise<void> | undefined;
 	const releaseBackend = () => {
@@ -90,6 +91,7 @@ export function createLocalBackendChildSessionFactory(fallback: ChildSessionFact
 					dispose() {
 						shutdown ??= Promise.resolve().then(() => session.dispose()).then(async () => {
 							live.delete(input.invocation.instanceId);
+							parents.delete(child);
 							await releaseBackend();
 						});
 						return shutdown;
@@ -106,6 +108,7 @@ export function createLocalBackendChildSessionFactory(fallback: ChildSessionFact
 					set shutDown(value) { session.shutDown = value; },
 				};
 				live.set(input.invocation.instanceId, child);
+				parents.set(child, launch.parentSessionFile);
 				return child;
 			})();
 			pending.add(creating);
@@ -126,6 +129,15 @@ export function createLocalBackendChildSessionFactory(fallback: ChildSessionFact
 				await releaseBackend();
 			})();
 			return disposal;
+		},
+		// One parent session shutting down (pi-web) stops only its own attached children; the backend stays up for the others.
+		async disposeForParent(parentSessionFile) {
+			const children = [...live.values()].filter((child) => !child.detached && parents.get(child) === parentSessionFile);
+			for (const child of children) child.shutDown = true;
+			await Promise.allSettled(children.map((child) => child.abort()));
+			const settled = await Promise.allSettled(children.map((child) => child.dispose()));
+			const errors = settled.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => result.reason);
+			if (errors.length) throw new AggregateError(errors, "Local child backend shutdown failed; owned children are retained.");
 		},
 	};
 }

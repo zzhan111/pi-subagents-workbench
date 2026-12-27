@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createNativeWorkbench } from "../src/runs/shared/native-workbench.ts";
 import { allocateOwned, closeOwned, rejectUnallocated } from "../native-host/pane-owner.ts";
-import { withHerdrPaneAllocationLock } from "../src/runs/shared/herdr-placed-run.ts";
+import { withHerdrPaneAllocationLock } from "../src/runs/shared/placement-host.ts";
 import { planGrid, verifyGeometry } from "../native-host/pane-grid.ts";
 import { load, save, rpc, snapshot } from "./support/grid-herdr.mjs";
 

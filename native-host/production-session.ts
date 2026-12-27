@@ -22,18 +22,6 @@ export default async function productionSession(invocation: LocalChildInvocation
 		if (child.hasQueuedMessages?.()) throw new Error("Native child has unconsumed accepted input.");
 		await context.flushCaptures();
 	};
-	if (data.descriptor.runner) {
-		const dispose = child.dispose.bind(child);
-		let disposal: Promise<void> | undefined;
-		child.dispose = () => disposal ??= (async () => {
-			await dispose();
-			const services = captured.completionIntentContext();
-			if (!services?.model) throw new Error("Native runner did not capture completion model services.");
-			const providers = await captureProviderContract(services.modelRegistry, `${services.model.provider}/${services.model.id}`, "completion");
-			context.capture({ kind: "completion-services", sessionId: services.sessionId, providers });
-			await context.flushCaptures();
-		})();
-	}
 	await context.flushCaptures();
 	return child;
 }
